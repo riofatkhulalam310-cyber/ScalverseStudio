@@ -1,0 +1,2080 @@
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, Accept, X-Requested-With',
+};
+
+const QRIS_CONFIG = {
+  merchant_name: 'NSF TOURNAMENT, GAMING',
+  nmid: 'ID1025434891731',
+  image_url: '/images/scaleverse/qris_merchant.jpg',
+  supported_apps: ['GoPay', 'OVO', 'DANA', 'ShopeePay', 'BCA', 'Mandiri', 'BNI', 'BRI'],
+};
+
+const ACTIVE_RENTAL_STATUSES = ['pending', 'confirmed', 'active'];
+
+function json(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      ...CORS_HEADERS,
+    },
+  });
+}
+
+function ok(data, message = null, status = 200, extra = {}) {
+  const payload = { success: true };
+  if (message) payload.message = message;
+  if (data !== undefined) payload.data = data;
+  Object.assign(payload, extra);
+  return json(payload, status);
+}
+
+function err(message, status = 422, errors = null) {
+  const payload = { success: false, message };
+  if (errors) payload.errors = errors;
+  return json(payload, status);
+}
+
+async function readBody(request) {
+  try {
+    const text = await request.text();
+    if (!text) return {};
+    return JSON.parse(text);
+  } catch {
+    return {};
+  }
+}
+
+function slugify(value) {
+  return String(value || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function todayString() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function randomCode(len = 6) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = crypto.getRandomValues(new Uint8Array(len));
+  let out = '';
+  for (let i = 0; i < len; i++) out += chars[bytes[i] % chars.length];
+  return out;
+}
+
+function toHex(bytes) {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function fromHex(hex) {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+async function sha256Hex(value) {
+  const data = new TextEncoder().encode(value);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return toHex(new Uint8Array(digest));
+}
+
+async function hashPassword(password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' },
+    key,
+    256
+  );
+  return `pbkdf2$100000$${toHex(salt)}$${toHex(new Uint8Array(bits))}`;
+}
+
+async function verifyPassword(password, stored) {
+  if (!stored || typeof stored !== 'string') return false;
+  const parts = stored.split('$');
+  if (parts.length !== 4 || parts[0] !== 'pbkdf2') return false;
+  const iterations = parseInt(parts[1], 10);
+  const salt = fromHex(parts[2]);
+  const expectedHex = parts[3];
+
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
+    key,
+    256
+  );
+  const actualHex = toHex(new Uint8Array(bits));
+  if (actualHex.length !== expectedHex.length) return false;
+  let diff = 0;
+  for (let i = 0; i < actualHex.length; i++) {
+    diff |= actualHex.charCodeAt(i) ^ expectedHex.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function issueToken(env, userId, deviceName = 'scaleverse-flutter') {
+  const plainToken = `${toHex(crypto.getRandomValues(new Uint8Array(24)))}`;
+  const tokenHash = await sha256Hex(plainToken);
+  await env.DB.prepare(
+    'INSERT INTO personal_access_tokens (user_id, name, token_hash, created_at) VALUES (?, ?, ?, ?)'
+  )
+    .bind(userId, deviceName, tokenHash, nowIso())
+    .run();
+  return plainToken;
+}
+
+async function authenticate(request, env) {
+  const header = request.headers.get('Authorization') || '';
+  if (!header.startsWith('Bearer ')) return null;
+  const rawToken = header.slice(7).trim();
+  if (!rawToken) return null;
+  const tokenHash = await sha256Hex(rawToken);
+  const row = await env.DB.prepare(
+    `SELECT u.id, u.role_id, u.name, u.email, u.phone, u.avatar_url, u.is_active,
+            r.name AS role_name, r.display_name AS role_display_name, t.id AS token_id
+     FROM personal_access_tokens t
+     JOIN users u ON u.id = t.user_id
+     JOIN roles r ON r.id = u.role_id
+     WHERE t.token_hash = ?`
+  )
+    .bind(tokenHash)
+    .first();
+  if (!row || Number(row.is_active) !== 1) return null;
+  await env.DB.prepare('UPDATE personal_access_tokens SET last_used_at = ? WHERE id = ?')
+    .bind(nowIso(), row.token_id)
+    .run();
+  return row;
+}
+
+function isAdminUser(user) {
+  return user && (user.role_name === 'super_admin' || user.role_name === 'admin');
+}
+
+function formatUser(u) {
+  return {
+    id: Number(u.id),
+    name: u.name,
+    email: u.email,
+    phone: u.phone ?? null,
+    avatar_url: u.avatar_url ?? null,
+    is_active: Boolean(u.is_active),
+    role: {
+      name: u.role_name,
+      display_name: u.role_display_name,
+    },
+  };
+}
+
+function formatCategory(c) {
+  const out = {
+    id: Number(c.id),
+    name: c.name,
+    slug: c.slug,
+    description: c.description ?? null,
+    image_url: c.image_url ?? null,
+    is_active: Boolean(c.is_active),
+  };
+  if (c.products_count !== undefined && c.products_count !== null) {
+    out.products_count = Number(c.products_count);
+  }
+  return out;
+}
+
+async function hydrateProducts(env, rows) {
+  if (!rows.length) return [];
+  const ids = rows.map((r) => Number(r.id));
+  const catIds = [...new Set(rows.map((r) => Number(r.category_id)).filter(Boolean))];
+  const imgRes = await env.DB.prepare(
+    `SELECT * FROM product_images WHERE product_id IN (${ids.map(() => '?').join(',')}) ORDER BY is_primary DESC, sort_order ASC, id ASC`
+  )
+    .bind(...ids)
+    .all();
+  const catRes = catIds.length
+    ? await env.DB.prepare(`SELECT * FROM categories WHERE id IN (${catIds.map(() => '?').join(',')})`)
+        .bind(...catIds)
+        .all()
+    : { results: [] };
+
+  const imgMap = new Map();
+  for (const im of imgRes.results || []) {
+    const pid = Number(im.product_id);
+    if (!imgMap.has(pid)) imgMap.set(pid, []);
+    imgMap.get(pid).push({
+      id: Number(im.id),
+      image_url: im.image_url,
+      is_primary: Boolean(im.is_primary),
+    });
+  }
+  const catMap = new Map((catRes.results || []).map((c) => [Number(c.id), formatCategory(c)]));
+
+  return rows.map((p) => {
+    const imgs = imgMap.get(Number(p.id)) || [];
+    const price = Number(p.price);
+    const compare = p.compare_at_price != null ? Number(p.compare_at_price) : null;
+    const discountPercent =
+      compare && compare > price ? Math.round(((compare - price) / compare) * 100) : null;
+    const stock = Number(p.stock ?? 0);
+    const threshold = Number(p.low_stock_threshold ?? 5);
+    return {
+      id: Number(p.id),
+      category_id: p.category_id != null ? Number(p.category_id) : null,
+      name: p.name,
+      slug: p.slug,
+      sku: p.sku,
+      series: p.series ?? null,
+      manufacturer: p.manufacturer ?? null,
+      scale: p.scale ?? null,
+      product_type: p.product_type ?? 'anime_figure',
+      description: p.description ?? null,
+      price,
+      compare_at_price: compare,
+      discount_percent: discountPercent,
+      stock,
+      sales_count: Number(p.sales_count ?? 0),
+      low_stock_threshold: threshold,
+      is_featured: Boolean(p.is_featured),
+      is_active: Boolean(p.is_active),
+      is_low_stock: stock <= threshold,
+      primary_image_url: imgs[0]?.image_url ?? null,
+      images: imgs,
+      category: catMap.get(Number(p.category_id)) ?? null,
+    };
+  });
+}
+
+async function hydratePackages(env, rows) {
+  if (!rows.length) return [];
+  const ids = rows.map((r) => Number(r.id));
+  const catIds = [...new Set(rows.map((r) => Number(r.category_id)).filter(Boolean))];
+  const compRes = await env.DB.prepare(
+    `SELECT * FROM package_components WHERE package_id IN (${ids.map(() => '?').join(',')}) ORDER BY id ASC`
+  )
+    .bind(...ids)
+    .all();
+  const catRes = catIds.length
+    ? await env.DB.prepare(`SELECT * FROM categories WHERE id IN (${catIds.map(() => '?').join(',')})`)
+        .bind(...catIds)
+        .all()
+    : { results: [] };
+
+  const compMap = new Map();
+  for (const c of compRes.results || []) {
+    const pid = Number(c.package_id);
+    if (!compMap.has(pid)) compMap.set(pid, []);
+    compMap.get(pid).push({
+      id: Number(c.id),
+      product_id: c.product_id != null ? Number(c.product_id) : null,
+      component_name: c.component_name,
+      component_type: c.component_type,
+      quantity: Number(c.quantity ?? 1),
+    });
+  }
+  const catMap = new Map((catRes.results || []).map((c) => [Number(c.id), formatCategory(c)]));
+
+  return rows.map((pkg) => {
+    const price = Number(pkg.price);
+    const compare = pkg.compare_at_price != null ? Number(pkg.compare_at_price) : null;
+    const discountPercent =
+      compare && compare > price ? Math.round(((compare - price) / compare) * 100) : null;
+    return {
+      id: Number(pkg.id),
+      category_id: pkg.category_id != null ? Number(pkg.category_id) : null,
+      name: pkg.name,
+      slug: pkg.slug,
+      sku: pkg.sku,
+      package_type: pkg.package_type ?? 'character_diorama',
+      description: pkg.description ?? null,
+      image_url: pkg.image_url ?? null,
+      price,
+      compare_at_price: compare,
+      discount_percent: discountPercent,
+      stock: Number(pkg.stock ?? 0),
+      availability_status: pkg.availability_status ?? 'ready_stock',
+      preorder_estimate: pkg.preorder_estimate ?? null,
+      is_featured: Boolean(pkg.is_featured),
+      is_active: Boolean(pkg.is_active),
+      category: catMap.get(Number(pkg.category_id)) ?? null,
+      components: compMap.get(Number(pkg.id)) || [],
+    };
+  });
+}
+
+async function getBookedUnits(env, itemId, startDate, endDate, excludeBookingId = null) {
+  let sql = `SELECT COALESCE(SUM(quantity), 0) AS reserved
+             FROM rental_bookings
+             WHERE rental_item_id = ?
+               AND status IN ('pending', 'confirmed', 'active')
+               AND start_date <= ?
+               AND end_date >= ?`;
+  const params = [itemId, endDate, startDate];
+  if (excludeBookingId) {
+    sql += ' AND id != ?';
+    params.push(excludeBookingId);
+  }
+  const row = await env.DB.prepare(sql).bind(...params).first();
+  return Number(row?.reserved ?? 0);
+}
+
+async function hydrateRentals(env, rows) {
+  if (!rows.length) return [];
+  const today = todayString();
+  const catIds = [...new Set(rows.map((r) => Number(r.category_id)).filter(Boolean))];
+  const catRes = catIds.length
+    ? await env.DB.prepare(`SELECT * FROM categories WHERE id IN (${catIds.map(() => '?').join(',')})`)
+        .bind(...catIds)
+        .all()
+    : { results: [] };
+  const catMap = new Map((catRes.results || []).map((c) => [Number(c.id), formatCategory(c)]));
+
+  const out = [];
+  for (const r of rows) {
+    const reservedToday = await getBookedUnits(env, Number(r.id), today, today);
+    const totalUnits = Number(r.total_units ?? 1);
+    out.push({
+      id: Number(r.id),
+      category_id: r.category_id != null ? Number(r.category_id) : null,
+      name: r.name,
+      slug: r.slug,
+      sku: r.sku,
+      series: r.series ?? null,
+      scale: r.scale ?? null,
+      description: r.description ?? null,
+      image_url: r.image_url ?? null,
+      daily_rate: Number(r.daily_rate),
+      deposit_amount: Number(r.deposit_amount ?? 0),
+      total_units: totalUnits,
+      available_units_today: Math.max(0, totalUnits - reservedToday),
+      is_featured: Boolean(r.is_featured),
+      is_active: Boolean(r.is_active),
+      category: catMap.get(Number(r.category_id)) ?? null,
+    });
+  }
+  return out;
+}
+
+async function hydrateRentalBookings(env, rows) {
+  if (!rows.length) return [];
+  const itemIds = [...new Set(rows.map((r) => Number(r.rental_item_id)).filter(Boolean))];
+  const userIds = [...new Set(rows.map((r) => Number(r.user_id)).filter(Boolean))];
+  const itemRes = itemIds.length
+    ? await env.DB.prepare(`SELECT id, name, image_url, scale FROM rental_items WHERE id IN (${itemIds.map(() => '?').join(',')})`)
+        .bind(...itemIds)
+        .all()
+    : { results: [] };
+  const userRes = userIds.length
+    ? await env.DB.prepare(`SELECT id, name, email FROM users WHERE id IN (${userIds.map(() => '?').join(',')})`)
+        .bind(...userIds)
+        .all()
+    : { results: [] };
+  const itemMap = new Map((itemRes.results || []).map((i) => [Number(i.id), i]));
+  const userMap = new Map((userRes.results || []).map((u) => [Number(u.id), u]));
+
+  return rows.map((b) => {
+    const item = itemMap.get(Number(b.rental_item_id));
+    const user = userMap.get(Number(b.user_id));
+    return {
+      id: Number(b.id),
+      booking_number: b.booking_number,
+      quantity: Number(b.quantity),
+      start_date: b.start_date,
+      end_date: b.end_date,
+      duration_days: Number(b.duration_days),
+      daily_rate: Number(b.daily_rate),
+      deposit_amount: Number(b.deposit_amount ?? 0),
+      total_cost: Number(b.total_cost),
+      payment_method: b.payment_method ?? 'qris',
+      payment_status: b.payment_status ?? 'pending',
+      payment_reference: b.payment_reference ?? null,
+      payment_confirmed_at: b.payment_confirmed_at ?? null,
+      status: b.status ?? 'pending',
+      customer_name: b.customer_name,
+      customer_phone: b.customer_phone,
+      shipping_address: b.shipping_address,
+      notes: b.notes ?? null,
+      admin_notes: b.admin_notes ?? null,
+      rental_item: item
+        ? {
+            id: Number(item.id),
+            name: item.name,
+            image_url: item.image_url ?? null,
+            scale: item.scale ?? null,
+          }
+        : null,
+      customer: user ? { id: Number(user.id), name: user.name, email: user.email } : null,
+      created_at: b.created_at ?? null,
+    };
+  });
+}
+
+async function hydrateOrders(env, rows) {
+  if (!rows.length) return [];
+  const ids = rows.map((r) => Number(r.id));
+  const userIds = [...new Set(rows.map((r) => Number(r.user_id)).filter(Boolean))];
+  const itemsRes = await env.DB.prepare(
+    `SELECT * FROM order_items WHERE order_id IN (${ids.map(() => '?').join(',')}) ORDER BY id ASC`
+  )
+    .bind(...ids)
+    .all();
+  const userRes = userIds.length
+    ? await env.DB.prepare(`SELECT id, name, email, phone FROM users WHERE id IN (${userIds.map(() => '?').join(',')})`)
+        .bind(...userIds)
+        .all()
+    : { results: [] };
+
+  const itemMap = new Map();
+  for (const it of itemsRes.results || []) {
+    const oid = Number(it.order_id);
+    if (!itemMap.has(oid)) itemMap.set(oid, []);
+    itemMap.get(oid).push({
+      id: Number(it.id),
+      item_type: it.item_type ?? 'product',
+      product_name: it.product_name,
+      product_sku: it.product_sku ?? null,
+      quantity: Number(it.quantity),
+      unit_price: Number(it.unit_price),
+      subtotal: Number(it.subtotal),
+    });
+  }
+  const userMap = new Map((userRes.results || []).map((u) => [Number(u.id), u]));
+
+  return rows.map((o) => {
+    const items = itemMap.get(Number(o.id)) || [];
+    const u = userMap.get(Number(o.user_id));
+    const itemCount = items.reduce((s, it) => s + it.quantity, 0);
+    return {
+      id: Number(o.id),
+      order_number: o.order_number,
+      customer_name: o.customer_name ?? u?.name ?? 'Customer',
+      customer_email: o.customer_email ?? u?.email ?? null,
+      customer_phone: o.customer_phone ?? u?.phone ?? null,
+      customer: {
+        id: u ? Number(u.id) : Number(o.user_id),
+        name: o.customer_name ?? u?.name ?? 'Customer',
+        email: o.customer_email ?? u?.email ?? null,
+        phone: o.customer_phone ?? u?.phone ?? null,
+      },
+      shipping_address: o.shipping_address ?? null,
+      shipping_city: o.shipping_city ?? null,
+      shipping_province: o.shipping_province ?? null,
+      shipping_postal_code: o.shipping_postal_code ?? null,
+      payment_method: o.payment_method ?? 'bank_transfer',
+      payment_status: o.payment_status ?? 'pending',
+      payment_reference: o.payment_reference ?? null,
+      payment_confirmed_at: o.payment_confirmed_at ?? null,
+      status: o.status ?? 'pending',
+      subtotal: Number(o.subtotal ?? o.total_amount ?? 0),
+      shipping_cost: Number(o.shipping_cost ?? 0),
+      total_amount: Number(o.total_amount),
+      notes: o.notes ?? null,
+      item_count: itemCount,
+      items,
+      created_at: o.created_at ?? null,
+    };
+  });
+}
+
+async function getOrCreateActiveCart(env, userId) {
+  let cart = await env.DB.prepare(
+    "SELECT * FROM carts WHERE user_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1"
+  )
+    .bind(userId)
+    .first();
+  if (!cart) {
+    const ts = nowIso();
+    const res = await env.DB.prepare(
+      "INSERT INTO carts (user_id, status, created_at, updated_at) VALUES (?, 'active', ?, ?)"
+    )
+      .bind(userId, ts, ts)
+      .run();
+    cart = await env.DB.prepare('SELECT * FROM carts WHERE id = ?')
+      .bind(res.meta.last_row_id)
+      .first();
+  }
+  return cart;
+}
+
+async function buildCartPayload(env, userId) {
+  const cart = await getOrCreateActiveCart(env, userId);
+  const prodItemsRes = await env.DB.prepare(
+    `SELECT ci.id, ci.product_id, ci.quantity, ci.unit_price,
+            p.slug, p.name, p.sku, p.stock, p.price AS current_price,
+            (SELECT image_url FROM product_images pi WHERE pi.product_id = p.id ORDER BY pi.is_primary DESC, pi.sort_order ASC LIMIT 1) AS image_url
+     FROM cart_items ci
+     JOIN products p ON p.id = ci.product_id
+     WHERE ci.cart_id = ?`
+  )
+    .bind(cart.id)
+    .all();
+
+  const pkgItemsRes = await env.DB.prepare(
+    `SELECT cpi.id, cpi.package_id, cpi.quantity, cpi.unit_price,
+            pkg.slug, pkg.name, pkg.sku, pkg.image_url, pkg.stock, pkg.availability_status, pkg.price AS current_price
+     FROM cart_package_items cpi
+     JOIN packages pkg ON pkg.id = cpi.package_id
+     WHERE cpi.cart_id = ?`
+  )
+    .bind(cart.id)
+    .all();
+
+  const items = [];
+  for (const row of prodItemsRes.results || []) {
+    const price = Number(row.current_price ?? row.unit_price);
+    const qty = Number(row.quantity);
+    items.push({
+      id: Number(row.id),
+      item_type: 'product',
+      ref_id: Number(row.product_id),
+      slug: row.slug,
+      name: row.name,
+      sku: row.sku,
+      image_url: row.image_url ?? null,
+      unit_price: price,
+      quantity: qty,
+      subtotal: Math.round(price * qty * 100) / 100,
+      available_stock: Number(row.stock ?? 0),
+      availability_status: null,
+    });
+  }
+  for (const row of pkgItemsRes.results || []) {
+    const price = Number(row.current_price ?? row.unit_price);
+    const qty = Number(row.quantity);
+    items.push({
+      id: Number(row.id),
+      item_type: 'package',
+      ref_id: Number(row.package_id),
+      slug: row.slug,
+      name: row.name,
+      sku: row.sku,
+      image_url: row.image_url ?? null,
+      unit_price: price,
+      quantity: qty,
+      subtotal: Math.round(price * qty * 100) / 100,
+      available_stock: Number(row.stock ?? 0),
+      availability_status: row.availability_status ?? 'ready_stock',
+    });
+  }
+
+  const itemCount = items.reduce((sum, i) => sum + i.quantity, 0);
+  const subtotal = Math.round(items.reduce((sum, i) => sum + i.subtotal, 0) * 100) / 100;
+  return {
+    cart_id: Number(cart.id),
+    status: cart.status,
+    items,
+    item_count: itemCount,
+    subtotal,
+    total: subtotal,
+  };
+}
+
+async function logActivity(env, adminId, action, subjectType, subjectId, description, oldVals = null, newVals = null, request = null) {
+  const ip = request?.headers.get('CF-Connecting-IP') || request?.headers.get('X-Forwarded-For') || null;
+  await env.DB.prepare(
+    'INSERT INTO admin_activity_logs (admin_id, action, subject_type, subject_id, description, old_values, new_values, ip_address, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  )
+    .bind(
+      adminId ?? null,
+      action,
+      subjectType ?? null,
+      subjectId ?? null,
+      description,
+      oldVals ? JSON.stringify(oldVals) : null,
+      newVals ? JSON.stringify(newVals) : null,
+      ip,
+      nowIso()
+    )
+    .run();
+}
+
+function calcDaysInclusive(startStr, endStr) {
+  const s = new Date(`${startStr}T00:00:00Z`);
+  const e = new Date(`${endStr}T00:00:00Z`);
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime()) || e < s) return null;
+  return Math.floor((e.getTime() - s.getTime()) / 86400000) + 1;
+}
+
+function paginateMeta(total, page, perPage) {
+  return {
+    current_page: page,
+    last_page: Math.max(1, Math.ceil(total / perPage)),
+    per_page: perPage,
+    total,
+  };
+}
+
+async function handleApi(request, env, url) {
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
+  }
+
+  const path = url.pathname.replace(/^\/api\/v1/, '') || '/';
+  const method = request.method;
+  const qs = url.searchParams;
+
+  // 1. Public Health & QRIS
+  if (method === 'GET' && path === '/health') {
+    return ok(
+      { app: 'Cloudflare Worker + D1', tagline: 'Collect Your Universe.', api_version: 'v1', timestamp: nowIso() },
+      'Scaleverse Studio API is operational.'
+    );
+  }
+  if (method === 'GET' && path === '/payment/qris') {
+    return ok(QRIS_CONFIG);
+  }
+
+  // 2. Public Catalog
+  if (method === 'GET' && path === '/catalog/home') {
+    const [featProd, newProd, popProd, cats, featRentals, featPkgs] = await Promise.all([
+      env.DB.prepare('SELECT * FROM products WHERE is_active = 1 AND is_featured = 1 ORDER BY id ASC LIMIT 8').all(),
+      env.DB.prepare('SELECT * FROM products WHERE is_active = 1 ORDER BY id DESC LIMIT 8').all(),
+      env.DB.prepare('SELECT * FROM products WHERE is_active = 1 ORDER BY sales_count DESC, id ASC LIMIT 8').all(),
+      env.DB.prepare(
+        `SELECT c.*, (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id AND p.is_active = 1) AS products_count
+         FROM categories c WHERE c.is_active = 1 ORDER BY c.id ASC`
+      ).all(),
+      env.DB.prepare('SELECT * FROM rental_items WHERE is_active = 1 AND is_featured = 1 ORDER BY id ASC LIMIT 6').all(),
+      env.DB.prepare('SELECT * FROM packages WHERE is_active = 1 AND is_featured = 1 ORDER BY id ASC LIMIT 6').all(),
+    ]);
+
+    return ok({
+      featured_products: await hydrateProducts(env, featProd.results || []),
+      new_arrivals: await hydrateProducts(env, newProd.results || []),
+      popular_products: await hydrateProducts(env, popProd.results || []),
+      categories: (cats.results || []).map(formatCategory),
+      featured_rentals: await hydrateRentals(env, featRentals.results || []),
+      featured_packages: await hydratePackages(env, featPkgs.results || []),
+      stats: { collectors: 10000, rating: 4.9 },
+    });
+  }
+
+  if (method === 'GET' && path === '/catalog/categories') {
+    const cats = await env.DB.prepare(
+      `SELECT c.*, (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id AND p.is_active = 1) AS products_count
+       FROM categories c WHERE c.is_active = 1 ORDER BY c.id ASC`
+    ).all();
+    return ok((cats.results || []).map(formatCategory));
+  }
+
+  if (method === 'GET' && path === '/catalog/products/featured') {
+    const rows = await env.DB.prepare(
+      'SELECT * FROM products WHERE is_active = 1 AND is_featured = 1 ORDER BY id ASC LIMIT 8'
+    ).all();
+    return ok(await hydrateProducts(env, rows.results || []));
+  }
+
+  if (method === 'GET' && path === '/catalog/products') {
+    const page = Math.max(1, parseInt(qs.get('page') || '1', 10));
+    const perPage = Math.max(1, Math.min(50, parseInt(qs.get('per_page') || '12', 10)));
+    const search = (qs.get('search') || '').trim();
+    const category = (qs.get('category') || '').trim();
+    const scale = (qs.get('scale') || '').trim();
+    const productType = (qs.get('product_type') || '').trim();
+    const inStock = qs.get('in_stock') === '1' || qs.get('in_stock') === 'true';
+    const minPrice = qs.get('min_price') ? parseFloat(qs.get('min_price')) : null;
+    const maxPrice = qs.get('max_price') ? parseFloat(qs.get('max_price')) : null;
+    const sort = qs.get('sort') || 'newest';
+
+    const where = ['p.is_active = 1'];
+    const params = [];
+    if (search) {
+      where.push('(p.name LIKE ? OR p.series LIKE ? OR p.sku LIKE ?)');
+      params.push(`%${search}%`, `%${search}%`, `%${search}%`);
+    }
+    if (category) {
+      where.push('c.slug = ?');
+      params.push(category);
+    }
+    if (scale) {
+      where.push('p.scale = ?');
+      params.push(scale);
+    }
+    if (productType) {
+      where.push('p.product_type = ?');
+      params.push(productType);
+    }
+    if (inStock) where.push('p.stock > 0');
+    if (minPrice !== null && !Number.isNaN(minPrice)) {
+      where.push('p.price >= ?');
+      params.push(minPrice);
+    }
+    if (maxPrice !== null && !Number.isNaN(maxPrice)) {
+      where.push('p.price <= ?');
+      params.push(maxPrice);
+    }
+
+    const orderMap = {
+      price_asc: 'p.price ASC, p.id DESC',
+      price_desc: 'p.price DESC, p.id DESC',
+      popular: 'p.sales_count DESC, p.id DESC',
+      newest: 'p.id DESC',
+    };
+    const orderBy = orderMap[sort] || orderMap.newest;
+    const whereClause = where.join(' AND ');
+
+    const countRow = await env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM products p LEFT JOIN categories c ON c.id = p.category_id WHERE ${whereClause}`
+    )
+      .bind(...params)
+      .first();
+    const total = Number(countRow?.cnt ?? 0);
+
+    const rows = await env.DB.prepare(
+      `SELECT p.* FROM products p LEFT JOIN categories c ON c.id = p.category_id WHERE ${whereClause} ORDER BY ${orderBy} LIMIT ? OFFSET ?`
+    )
+      .bind(...params, perPage, (page - 1) * perPage)
+      .all();
+
+    return ok(await hydrateProducts(env, rows.results || []), null, 200, {
+      meta: paginateMeta(total, page, perPage),
+    });
+  }
+
+  let match;
+  if (method === 'GET' && (match = path.match(/^\/catalog\/products\/([^/]+)$/))) {
+    const slug = decodeURIComponent(match[1]);
+    const prod = await env.DB.prepare('SELECT * FROM products WHERE slug = ? AND is_active = 1').bind(slug).first();
+    if (!prod) return err('Product not found.', 404);
+    const [hydrated] = await hydrateProducts(env, [prod]);
+    return ok(hydrated);
+  }
+
+  // 3. Public Packages
+  if (method === 'GET' && path === '/packages') {
+    const search = (qs.get('search') || '').trim();
+    const packageType = (qs.get('package_type') || '').trim();
+    const availability = (qs.get('availability_status') || '').trim();
+    const sort = qs.get('sort') || 'newest';
+    const where = ['is_active = 1'];
+    const params = [];
+    if (search) {
+      where.push('(name LIKE ? OR description LIKE ?)');
+      params.push(`%${search}%`, `%${search}%`);
+    }
+    if (packageType) {
+      where.push('package_type = ?');
+      params.push(packageType);
+    }
+    if (availability) {
+      where.push('availability_status = ?');
+      params.push(availability);
+    }
+    const orderMap = {
+      price_asc: 'price ASC, id DESC',
+      price_desc: 'price DESC, id DESC',
+      newest: 'id DESC',
+    };
+    const orderBy = orderMap[sort] || orderMap.newest;
+    const rows = await env.DB.prepare(
+      `SELECT * FROM packages WHERE ${where.join(' AND ')} ORDER BY ${orderBy} LIMIT 50`
+    )
+      .bind(...params)
+      .all();
+    return ok(await hydratePackages(env, rows.results || []));
+  }
+
+  if (method === 'GET' && (match = path.match(/^\/packages\/([^/]+)$/))) {
+    const slug = decodeURIComponent(match[1]);
+    const pkg = await env.DB.prepare('SELECT * FROM packages WHERE slug = ? AND is_active = 1').bind(slug).first();
+    if (!pkg) return err('Package not found.', 404);
+    const [hydrated] = await hydratePackages(env, [pkg]);
+    return ok(hydrated);
+  }
+
+  // 4. Public Rentals
+  if (method === 'GET' && path === '/rentals') {
+    const search = (qs.get('search') || '').trim();
+    const sort = qs.get('sort') || 'newest';
+    const where = ['is_active = 1'];
+    const params = [];
+    if (search) {
+      where.push('(name LIKE ? OR series LIKE ? OR description LIKE ?)');
+      params.push(`%${search}%`, `%${search}%`, `%${search}%`);
+    }
+    const orderMap = {
+      price_asc: 'daily_rate ASC, id DESC',
+      price_desc: 'daily_rate DESC, id DESC',
+      newest: 'id DESC',
+    };
+    const orderBy = orderMap[sort] || orderMap.newest;
+    const rows = await env.DB.prepare(
+      `SELECT * FROM rental_items WHERE ${where.join(' AND ')} ORDER BY ${orderBy} LIMIT 50`
+    )
+      .bind(...params)
+      .all();
+    return ok(await hydrateRentals(env, rows.results || []));
+  }
+
+  if (method === 'GET' && (match = path.match(/^\/rentals\/([^/]+)\/availability$/))) {
+    const slug = decodeURIComponent(match[1]);
+    const startDate = qs.get('start_date');
+    const endDate = qs.get('end_date');
+    const quantity = Math.max(1, parseInt(qs.get('quantity') || '1', 10));
+    const days = startDate && endDate ? calcDaysInclusive(startDate, endDate) : null;
+    if (!days) return err('Invalid start_date or end_date.', 422);
+
+    const item = await env.DB.prepare('SELECT * FROM rental_items WHERE slug = ? AND is_active = 1').bind(slug).first();
+    if (!item) return err('Rental item not found.', 404);
+
+    const reserved = await getBookedUnits(env, Number(item.id), startDate, endDate);
+    const avail = Math.max(0, Number(item.total_units) - reserved);
+    const dailyRate = Number(item.daily_rate);
+    const depositTotal = Math.round(Number(item.deposit_amount ?? 0) * quantity * 100) / 100;
+    const rentalSubtotal = Math.round(dailyRate * days * quantity * 100) / 100;
+    const totalCost = Math.round((rentalSubtotal + depositTotal) * 100) / 100;
+
+    return ok({
+      available_units: avail,
+      requested_quantity: quantity,
+      is_available: avail >= quantity,
+      pricing: {
+        duration_days: days,
+        daily_rate: dailyRate,
+        rental_subtotal: rentalSubtotal,
+        deposit_total: depositTotal,
+        total_cost: totalCost,
+      },
+    });
+  }
+
+  if (method === 'GET' && (match = path.match(/^\/rentals\/([^/]+)$/))) {
+    const slug = decodeURIComponent(match[1]);
+    const item = await env.DB.prepare('SELECT * FROM rental_items WHERE slug = ? AND is_active = 1').bind(slug).first();
+    if (!item) return err('Rental item not found.', 404);
+    const [hydrated] = await hydrateRentals(env, [item]);
+    return ok(hydrated);
+  }
+
+  // 5. Auth (Public)
+  if (method === 'POST' && path === '/auth/register') {
+    const body = await readBody(request);
+    const name = String(body.name || '').trim();
+    const email = String(body.email || '').trim().toLowerCase();
+    const phone = body.phone ? String(body.phone).trim() : null;
+    const password = String(body.password || '');
+    const passwordConfirmation = String(body.password_confirmation || '');
+
+    if (!name || !email || !email.includes('@')) return err('Valid name and email are required.', 422);
+    if (password.length < 8) return err('Password must be at least 8 characters.', 422);
+    if (password !== passwordConfirmation) return err('Password confirmation does not match.', 422);
+
+    const existing = await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first();
+    if (existing) return err('The email has already been taken.', 422, { email: ['The email has already been taken.'] });
+
+    const customerRole = await env.DB.prepare("SELECT * FROM roles WHERE name = 'customer'").first();
+    const hash = await hashPassword(password);
+    const ts = nowIso();
+    const ins = await env.DB.prepare(
+      'INSERT INTO users (role_id, name, email, phone, password_hash, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)'
+    )
+      .bind(customerRole.id, name, email, phone, hash, ts, ts)
+      .run();
+
+    const user = await env.DB.prepare(
+      'SELECT u.*, r.name AS role_name, r.display_name AS role_display_name FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ?'
+    )
+      .bind(ins.meta.last_row_id)
+      .first();
+    const token = await issueToken(env, user.id, body.device_name || 'scaleverse-flutter');
+    return ok({ user: formatUser(user), token }, 'Registration successful.', 201);
+  }
+
+  if (method === 'POST' && (path === '/auth/login' || path === '/auth/admin/login')) {
+    const body = await readBody(request);
+    const email = String(body.email || '').trim().toLowerCase();
+    const password = String(body.password || '');
+    const user = await env.DB.prepare(
+      'SELECT u.*, r.name AS role_name, r.display_name AS role_display_name FROM users u JOIN roles r ON r.id = u.role_id WHERE LOWER(u.email) = ?'
+    )
+      .bind(email)
+      .first();
+
+    if (!user || !(await verifyPassword(password, user.password_hash))) {
+      return err('Invalid credentials.', 401);
+    }
+    if (Number(user.is_active) !== 1) return err('Account is deactivated.', 403);
+    if (path === '/auth/admin/login' && !isAdminUser(user)) {
+      return err('Access denied. Admin account required.', 403);
+    }
+    const token = await issueToken(env, user.id, body.device_name || 'scaleverse-flutter');
+    if (isAdminUser(user)) {
+      await logActivity(env, user.id, 'admin_login', 'User', user.id, `${user.name} signed in.`, null, null, request);
+    }
+    return ok({ user: formatUser(user), token }, 'Login successful.');
+  }
+
+  if (method === 'POST' && path === '/auth/forgot-password') {
+    const body = await readBody(request);
+    const email = String(body.email || '').trim().toLowerCase();
+    if (!email) return err('Email is required.', 422);
+    return ok(null, 'If the email exists, password reset instructions have been sent.');
+  }
+
+  // 6. Authenticated Routes
+  const user = await authenticate(request, env);
+  if (!user) return err('Unauthenticated.', 401);
+
+  if (method === 'GET' && path === '/auth/me') return ok(formatUser(user));
+  if (method === 'POST' && path === '/auth/logout') {
+    await env.DB.prepare('DELETE FROM personal_access_tokens WHERE id = ?').bind(user.token_id).run();
+    return ok(null, 'Logged out.');
+  }
+  if (method === 'POST' && path === '/auth/logout-all') {
+    await env.DB.prepare('DELETE FROM personal_access_tokens WHERE user_id = ?').bind(user.id).run();
+    return ok(null, 'Logged out from all sessions.');
+  }
+
+  // Cart
+  if (method === 'GET' && path === '/cart') {
+    return ok(await buildCartPayload(env, user.id));
+  }
+  if (method === 'POST' && path === '/cart/items') {
+    const body = await readBody(request);
+    const productId = parseInt(body.product_id, 10);
+    const quantity = Math.max(1, parseInt(body.quantity || '1', 10));
+    const prod = await env.DB.prepare('SELECT * FROM products WHERE id = ? AND is_active = 1').bind(productId).first();
+    if (!prod) return err('Product not found.', 404);
+    const cart = await getOrCreateActiveCart(env, user.id);
+    const existing = await env.DB.prepare('SELECT * FROM cart_items WHERE cart_id = ? AND product_id = ?')
+      .bind(cart.id, productId)
+      .first();
+    const newQty = (existing ? Number(existing.quantity) : 0) + quantity;
+    if (newQty > Number(prod.stock)) {
+      return err(`Only ${prod.stock} unit(s) available in stock.`, 422);
+    }
+    const ts = nowIso();
+    if (existing) {
+      await env.DB.prepare('UPDATE cart_items SET quantity = ?, unit_price = ?, updated_at = ? WHERE id = ?')
+        .bind(newQty, Number(prod.price), ts, existing.id)
+        .run();
+    } else {
+      await env.DB.prepare(
+        'INSERT INTO cart_items (cart_id, product_id, quantity, unit_price, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+      )
+        .bind(cart.id, productId, newQty, Number(prod.price), ts, ts)
+        .run();
+    }
+    await env.DB.prepare('UPDATE carts SET updated_at = ? WHERE id = ?').bind(ts, cart.id).run();
+    return ok(await buildCartPayload(env, user.id), 'Added to cart.', 201);
+  }
+  if (method === 'PATCH' && (match = path.match(/^\/cart\/items\/(\d+)$/))) {
+    const itemId = parseInt(match[1], 10);
+    const body = await readBody(request);
+    const quantity = parseInt(body.quantity, 10);
+    const cart = await getOrCreateActiveCart(env, user.id);
+    const item = await env.DB.prepare('SELECT * FROM cart_items WHERE id = ? AND cart_id = ?')
+      .bind(itemId, cart.id)
+      .first();
+    if (!item) return err('Cart item not found.', 404);
+    if (quantity <= 0) {
+      await env.DB.prepare('DELETE FROM cart_items WHERE id = ?').bind(itemId).run();
+    } else {
+      const prod = await env.DB.prepare('SELECT stock FROM products WHERE id = ?').bind(item.product_id).first();
+      if (!prod || quantity > Number(prod.stock)) {
+        return err(`Only ${prod?.stock ?? 0} unit(s) available in stock.`, 422);
+      }
+      await env.DB.prepare('UPDATE cart_items SET quantity = ?, updated_at = ? WHERE id = ?')
+        .bind(quantity, nowIso(), itemId)
+        .run();
+    }
+    return ok(await buildCartPayload(env, user.id));
+  }
+  if (method === 'DELETE' && (match = path.match(/^\/cart\/items\/(\d+)$/))) {
+    const itemId = parseInt(match[1], 10);
+    const cart = await getOrCreateActiveCart(env, user.id);
+    await env.DB.prepare('DELETE FROM cart_items WHERE id = ? AND cart_id = ?').bind(itemId, cart.id).run();
+    return ok(await buildCartPayload(env, user.id));
+  }
+  if (method === 'POST' && path === '/cart/packages') {
+    const body = await readBody(request);
+    const packageId = parseInt(body.package_id, 10);
+    const quantity = Math.max(1, parseInt(body.quantity || '1', 10));
+    const pkg = await env.DB.prepare('SELECT * FROM packages WHERE id = ? AND is_active = 1').bind(packageId).first();
+    if (!pkg) return err('Package not found.', 404);
+    const cart = await getOrCreateActiveCart(env, user.id);
+    const existing = await env.DB.prepare('SELECT * FROM cart_package_items WHERE cart_id = ? AND package_id = ?')
+      .bind(cart.id, packageId)
+      .first();
+    const newQty = (existing ? Number(existing.quantity) : 0) + quantity;
+    if (newQty > Number(pkg.stock)) {
+      return err(`Only ${pkg.stock} package(s) available in stock.`, 422);
+    }
+    const ts = nowIso();
+    if (existing) {
+      await env.DB.prepare('UPDATE cart_package_items SET quantity = ?, unit_price = ?, updated_at = ? WHERE id = ?')
+        .bind(newQty, Number(pkg.price), ts, existing.id)
+        .run();
+    } else {
+      await env.DB.prepare(
+        'INSERT INTO cart_package_items (cart_id, package_id, quantity, unit_price, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+      )
+        .bind(cart.id, packageId, newQty, Number(pkg.price), ts, ts)
+        .run();
+    }
+    await env.DB.prepare('UPDATE carts SET updated_at = ? WHERE id = ?').bind(ts, cart.id).run();
+    return ok(await buildCartPayload(env, user.id), 'Package added to cart.', 201);
+  }
+  if (method === 'PATCH' && (match = path.match(/^\/cart\/packages\/(\d+)$/))) {
+    const itemId = parseInt(match[1], 10);
+    const body = await readBody(request);
+    const quantity = parseInt(body.quantity, 10);
+    const cart = await getOrCreateActiveCart(env, user.id);
+    const item = await env.DB.prepare('SELECT * FROM cart_package_items WHERE id = ? AND cart_id = ?')
+      .bind(itemId, cart.id)
+      .first();
+    if (!item) return err('Cart package item not found.', 404);
+    if (quantity <= 0) {
+      await env.DB.prepare('DELETE FROM cart_package_items WHERE id = ?').bind(itemId).run();
+    } else {
+      const pkg = await env.DB.prepare('SELECT stock FROM packages WHERE id = ?').bind(item.package_id).first();
+      if (!pkg || quantity > Number(pkg.stock)) {
+        return err(`Only ${pkg?.stock ?? 0} package(s) available in stock.`, 422);
+      }
+      await env.DB.prepare('UPDATE cart_package_items SET quantity = ?, updated_at = ? WHERE id = ?')
+        .bind(quantity, nowIso(), itemId)
+        .run();
+    }
+    return ok(await buildCartPayload(env, user.id));
+  }
+  if (method === 'DELETE' && (match = path.match(/^\/cart\/packages\/(\d+)$/))) {
+    const itemId = parseInt(match[1], 10);
+    const cart = await getOrCreateActiveCart(env, user.id);
+    await env.DB.prepare('DELETE FROM cart_package_items WHERE id = ? AND cart_id = ?').bind(itemId, cart.id).run();
+    return ok(await buildCartPayload(env, user.id));
+  }
+
+  // Checkout & Customer Orders
+  if (method === 'POST' && path === '/checkout') {
+    const body = await readBody(request);
+    const required = [
+      'customer_name',
+      'customer_email',
+      'customer_phone',
+      'shipping_address',
+      'shipping_city',
+      'shipping_province',
+      'shipping_postal_code',
+      'payment_method',
+    ];
+    for (const f of required) {
+      if (!String(body[f] || '').trim()) return err(`Field ${f} is required.`, 422);
+    }
+
+    const cart = await getOrCreateActiveCart(env, user.id);
+    const prodItems = (await env.DB.prepare('SELECT * FROM cart_items WHERE cart_id = ?').bind(cart.id).all()).results || [];
+    const pkgItems = (await env.DB.prepare('SELECT * FROM cart_package_items WHERE cart_id = ?').bind(cart.id).all()).results || [];
+    if (!prodItems.length && !pkgItems.length) return err('Your shopping cart is empty.', 422);
+
+    let subtotal = 0;
+    const pendingLines = [];
+    const stockStatements = [];
+
+    for (const ci of prodItems) {
+      const prod = await env.DB.prepare('SELECT * FROM products WHERE id = ? AND is_active = 1').bind(ci.product_id).first();
+      if (!prod) return err('One of the products in your cart is unavailable.', 422);
+      if (Number(prod.stock) < Number(ci.quantity)) {
+        return err(`Insufficient stock for ${prod.name} (${prod.stock} remaining).`, 422);
+      }
+      const unitPrice = Number(prod.price);
+      const lineSubtotal = Math.round(unitPrice * Number(ci.quantity) * 100) / 100;
+      subtotal += lineSubtotal;
+      stockStatements.push(
+        env.DB.prepare('UPDATE products SET stock = stock - ?, sales_count = sales_count + ? WHERE id = ?')
+          .bind(Number(ci.quantity), Number(ci.quantity), prod.id)
+      );
+      pendingLines.push({
+        item_type: 'product',
+        product_id: prod.id,
+        package_id: null,
+        product_name: prod.name,
+        product_sku: prod.sku,
+        quantity: Number(ci.quantity),
+        unit_price: unitPrice,
+        subtotal: lineSubtotal,
+      });
+    }
+
+    for (const cpi of pkgItems) {
+      const pkg = await env.DB.prepare('SELECT * FROM packages WHERE id = ? AND is_active = 1').bind(cpi.package_id).first();
+      if (!pkg) return err('One of the packages in your cart is unavailable.', 422);
+      if (Number(pkg.stock) < Number(cpi.quantity)) {
+        return err(`Insufficient stock for package ${pkg.name} (${pkg.stock} remaining).`, 422);
+      }
+      const unitPrice = Number(pkg.price);
+      const lineSubtotal = Math.round(unitPrice * Number(cpi.quantity) * 100) / 100;
+      subtotal += lineSubtotal;
+      stockStatements.push(
+        env.DB.prepare('UPDATE packages SET stock = stock - ? WHERE id = ?').bind(Number(cpi.quantity), pkg.id)
+      );
+      pendingLines.push({
+        item_type: 'package',
+        product_id: null,
+        package_id: pkg.id,
+        product_name: pkg.name,
+        product_sku: pkg.sku,
+        quantity: Number(cpi.quantity),
+        unit_price: unitPrice,
+        subtotal: lineSubtotal,
+      });
+    }
+
+    subtotal = Math.round(subtotal * 100) / 100;
+    const ts = nowIso();
+    const orderNumber = `SVS-${todayString().replace(/-/g, '')}-${randomCode(6)}`;
+    const ins = await env.DB.prepare(
+      `INSERT INTO orders (
+        order_number, user_id, customer_name, customer_email, customer_phone,
+        shipping_address, shipping_city, shipping_province, shipping_postal_code,
+        payment_method, subtotal, shipping_cost, total_amount,
+        payment_status, status, notes, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'pending', 'pending', ?, ?, ?)`
+    )
+      .bind(
+        orderNumber,
+        user.id,
+        String(body.customer_name).trim(),
+        String(body.customer_email).trim(),
+        String(body.customer_phone).trim(),
+        String(body.shipping_address).trim(),
+        String(body.shipping_city).trim(),
+        String(body.shipping_province).trim(),
+        String(body.shipping_postal_code).trim(),
+        String(body.payment_method).trim(),
+        subtotal,
+        subtotal,
+        body.notes ? String(body.notes).trim() : null,
+        ts,
+        ts
+      )
+      .run();
+
+    const orderId = ins.meta.last_row_id;
+    const itemStmts = pendingLines.map((line) =>
+      env.DB.prepare(
+        'INSERT INTO order_items (order_id, item_type, product_id, package_id, product_name, product_sku, quantity, unit_price, subtotal, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      ).bind(
+        orderId,
+        line.item_type,
+        line.product_id,
+        line.package_id,
+        line.product_name,
+        line.product_sku,
+        line.quantity,
+        line.unit_price,
+        line.subtotal,
+        ts
+      )
+    );
+    await env.DB.batch([
+      ...stockStatements,
+      ...itemStmts,
+      env.DB.prepare("UPDATE carts SET status = 'checked_out', checked_out_at = ?, updated_at = ? WHERE id = ?")
+        .bind(ts, ts, cart.id),
+    ]);
+
+    const orderRow = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(orderId).first();
+    const [hydrated] = await hydrateOrders(env, [orderRow]);
+    return ok(hydrated, 'Order placed successfully.', 201);
+  }
+
+  if (method === 'GET' && path === '/orders') {
+    const page = Math.max(1, parseInt(qs.get('page') || '1', 10));
+    const perPage = Math.max(1, Math.min(50, parseInt(qs.get('per_page') || '15', 10)));
+    const countRow = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM orders WHERE user_id = ?').bind(user.id).first();
+    const rows = await env.DB.prepare('SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC LIMIT ? OFFSET ?')
+      .bind(user.id, perPage, (page - 1) * perPage)
+      .all();
+    return ok(await hydrateOrders(env, rows.results || []), null, 200, {
+      meta: paginateMeta(Number(countRow?.cnt ?? 0), page, perPage),
+    });
+  }
+
+  if (method === 'GET' && (match = path.match(/^\/orders\/(\d+)$/))) {
+    const order = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(parseInt(match[1], 10)).first();
+    if (!order) return err('Order not found.', 404);
+    if (Number(order.user_id) !== Number(user.id)) return err('Forbidden.', 403);
+    const [hydrated] = await hydrateOrders(env, [order]);
+    return ok(hydrated);
+  }
+
+  if (method === 'POST' && (match = path.match(/^\/orders\/(\d+)\/confirm-payment$/))) {
+    const order = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(parseInt(match[1], 10)).first();
+    if (!order) return err('Order not found.', 404);
+    if (Number(order.user_id) !== Number(user.id)) return err('Forbidden.', 403);
+    if (order.status === 'cancelled') return err('Cancelled orders cannot be confirmed for payment.', 422);
+    if (order.payment_status === 'paid') return err('This order has already been verified as paid.', 422);
+    const body = await readBody(request);
+    const ts = nowIso();
+    await env.DB.prepare(
+      "UPDATE orders SET payment_status = 'awaiting_verification', payment_reference = COALESCE(?, payment_reference), payment_confirmed_at = ?, updated_at = ? WHERE id = ?"
+    )
+      .bind(body.payment_reference ? String(body.payment_reference).trim() : null, ts, ts, order.id)
+      .run();
+    const updated = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(order.id).first();
+    const [hydrated] = await hydrateOrders(env, [updated]);
+    return ok(hydrated, 'Payment confirmation submitted. Admin will verify shortly.');
+  }
+
+  // Customer Rentals
+  if (method === 'GET' && path === '/rental-bookings') {
+    const rows = await env.DB.prepare('SELECT * FROM rental_bookings WHERE user_id = ? ORDER BY id DESC LIMIT 50')
+      .bind(user.id)
+      .all();
+    return ok(await hydrateRentalBookings(env, rows.results || []));
+  }
+
+  if (method === 'POST' && path === '/rental-bookings') {
+    const body = await readBody(request);
+    const rentalItemId = parseInt(body.rental_item_id, 10);
+    const quantity = Math.max(1, parseInt(body.quantity || '1', 10));
+    const startDate = String(body.start_date || '').trim();
+    const endDate = String(body.end_date || '').trim();
+    const days = calcDaysInclusive(startDate, endDate);
+    if (!days) return err('Invalid rental dates.', 422);
+    if (!String(body.customer_name || '').trim() || !String(body.customer_phone || '').trim() || !String(body.shipping_address || '').trim()) {
+      return err('Customer name, phone, and shipping address are required.', 422);
+    }
+
+    const item = await env.DB.prepare('SELECT * FROM rental_items WHERE id = ? AND is_active = 1').bind(rentalItemId).first();
+    if (!item) return err('Rental item not found.', 404);
+    const reserved = await getBookedUnits(env, rentalItemId, startDate, endDate);
+    const avail = Math.max(0, Number(item.total_units) - reserved);
+    if (avail < quantity) {
+      return err(`Only ${avail} unit(s) available for those dates.`, 422);
+    }
+
+    const dailyRate = Number(item.daily_rate);
+    const depositTotal = Math.round(Number(item.deposit_amount ?? 0) * quantity * 100) / 100;
+    const totalCost = Math.round((dailyRate * days * quantity + depositTotal) * 100) / 100;
+    const ts = nowIso();
+    const bookingNumber = `RNT-${todayString().replace(/-/g, '')}-${randomCode(6)}`;
+
+    const ins = await env.DB.prepare(
+      `INSERT INTO rental_bookings (
+        booking_number, user_id, rental_item_id, quantity, start_date, end_date,
+        duration_days, daily_rate, deposit_amount, total_cost,
+        payment_method, payment_status, status, customer_name, customer_phone,
+        shipping_address, notes, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'qris', 'pending', 'pending', ?, ?, ?, ?, ?, ?)`
+    )
+      .bind(
+        bookingNumber,
+        user.id,
+        rentalItemId,
+        quantity,
+        startDate,
+        endDate,
+        days,
+        dailyRate,
+        depositTotal,
+        totalCost,
+        String(body.customer_name).trim(),
+        String(body.customer_phone).trim(),
+        String(body.shipping_address).trim(),
+        body.notes ? String(body.notes).trim() : null,
+        ts,
+        ts
+      )
+      .run();
+
+    const booking = await env.DB.prepare('SELECT * FROM rental_bookings WHERE id = ?').bind(ins.meta.last_row_id).first();
+    const [hydrated] = await hydrateRentalBookings(env, [booking]);
+    return ok(hydrated, 'Rental booking submitted.', 201);
+  }
+
+  if (method === 'PATCH' && (match = path.match(/^\/rental-bookings\/(\d+)\/cancel$/))) {
+    const b = await env.DB.prepare('SELECT * FROM rental_bookings WHERE id = ?').bind(parseInt(match[1], 10)).first();
+    if (!b) return err('Booking not found.', 404);
+    if (Number(b.user_id) !== Number(user.id)) return err('Forbidden.', 403);
+    if (b.status === 'active' || b.status === 'returned') {
+      return err('Active or returned rentals cannot be cancelled.', 422);
+    }
+    await env.DB.prepare("UPDATE rental_bookings SET status = 'cancelled', updated_at = ? WHERE id = ?")
+      .bind(nowIso(), b.id)
+      .run();
+    const updated = await env.DB.prepare('SELECT * FROM rental_bookings WHERE id = ?').bind(b.id).first();
+    const [hydrated] = await hydrateRentalBookings(env, [updated]);
+    return ok(hydrated, 'Rental booking cancelled.');
+  }
+
+  if (method === 'POST' && (match = path.match(/^\/rental-bookings\/(\d+)\/confirm-payment$/))) {
+    const b = await env.DB.prepare('SELECT * FROM rental_bookings WHERE id = ?').bind(parseInt(match[1], 10)).first();
+    if (!b) return err('Booking not found.', 404);
+    if (Number(b.user_id) !== Number(user.id)) return err('Forbidden.', 403);
+    if (b.status === 'cancelled') return err('Cancelled bookings cannot be confirmed.', 422);
+    if (b.payment_status === 'paid') return err('Already verified as paid.', 422);
+    const body = await readBody(request);
+    const ts = nowIso();
+    await env.DB.prepare(
+      "UPDATE rental_bookings SET payment_status = 'awaiting_verification', payment_reference = COALESCE(?, payment_reference), payment_confirmed_at = ?, updated_at = ? WHERE id = ?"
+    )
+      .bind(body.payment_reference ? String(body.payment_reference).trim() : null, ts, ts, b.id)
+      .run();
+    const updated = await env.DB.prepare('SELECT * FROM rental_bookings WHERE id = ?').bind(b.id).first();
+    const [hydrated] = await hydrateRentalBookings(env, [updated]);
+    return ok(hydrated, 'Rental payment confirmation submitted.');
+  }
+
+  // Wishlist
+  if (method === 'GET' && path === '/wishlist') {
+    const rows = await env.DB.prepare('SELECT product_id FROM wishlists WHERE user_id = ?').bind(user.id).all();
+    const productIds = (rows.results || []).map((r) => Number(r.product_id));
+    const products = productIds.length
+      ? await hydrateProducts(
+          env,
+          (await env.DB.prepare(`SELECT * FROM products WHERE id IN (${productIds.map(() => '?').join(',')})`).bind(...productIds).all()).results || []
+        )
+      : [];
+    return ok({ product_ids: productIds, products });
+  }
+  if (method === 'POST' && path === '/wishlist/toggle') {
+    const body = await readBody(request);
+    const productId = parseInt(body.product_id, 10);
+    if (!productId) return err('product_id is required.', 422);
+    const exists = await env.DB.prepare('SELECT id FROM wishlists WHERE user_id = ? AND product_id = ?')
+      .bind(user.id, productId)
+      .first();
+    let wishlisted = false;
+    if (exists) {
+      await env.DB.prepare('DELETE FROM wishlists WHERE id = ?').bind(exists.id).run();
+    } else {
+      await env.DB.prepare('INSERT INTO wishlists (user_id, product_id, created_at) VALUES (?, ?, ?)')
+        .bind(user.id, productId, nowIso())
+        .run();
+      wishlisted = true;
+    }
+    const rows = await env.DB.prepare('SELECT product_id FROM wishlists WHERE user_id = ?').bind(user.id).all();
+    return ok({ wishlisted, product_ids: (rows.results || []).map((r) => Number(r.product_id)) });
+  }
+
+  // 7. Admin Routes
+  if (path.startsWith('/admin')) {
+    if (!isAdminUser(user)) return err('Forbidden. Admin access required.', 403);
+
+    if (method === 'GET' && path === '/admin/me') return ok(formatUser(user));
+
+    if (method === 'GET' && path === '/admin/dashboard') {
+      const [
+        customersRow,
+        productsRow,
+        categoriesRow,
+        packagesRow,
+        rentalsRow,
+        ordersRow,
+        bookingsRow,
+        pendingOrdersRow,
+        awaitOrdersRow,
+        needsOrdersRow,
+        pendingRentalsRow,
+        awaitRentalsRow,
+        needsRentalsRow,
+        lowStockRow,
+        activeCartsRow,
+        totalSalesRow,
+        rentalRevRow,
+        pendingOrderRows,
+        pendingRentalRows,
+        recentOrderRows,
+        lowStockItems,
+        recentLogs,
+      ] = await Promise.all([
+        env.DB.prepare("SELECT COUNT(*) AS cnt FROM users u JOIN roles r ON r.id = u.role_id WHERE r.name = 'customer'").first(),
+        env.DB.prepare('SELECT COUNT(*) AS cnt FROM products').first(),
+        env.DB.prepare('SELECT COUNT(*) AS cnt FROM categories').first(),
+        env.DB.prepare('SELECT COUNT(*) AS cnt FROM packages').first(),
+        env.DB.prepare('SELECT COUNT(*) AS cnt FROM rental_items').first(),
+        env.DB.prepare('SELECT COUNT(*) AS cnt FROM orders').first(),
+        env.DB.prepare('SELECT COUNT(*) AS cnt FROM rental_bookings').first(),
+        env.DB.prepare("SELECT COUNT(*) AS cnt FROM orders WHERE status = 'pending'").first(),
+        env.DB.prepare("SELECT COUNT(*) AS cnt FROM orders WHERE status != 'cancelled' AND payment_status = 'awaiting_verification'").first(),
+        env.DB.prepare("SELECT COUNT(*) AS cnt FROM orders WHERE status != 'cancelled' AND (status = 'pending' OR payment_status IN ('pending', 'awaiting_verification'))").first(),
+        env.DB.prepare("SELECT COUNT(*) AS cnt FROM rental_bookings WHERE status = 'pending'").first(),
+        env.DB.prepare("SELECT COUNT(*) AS cnt FROM rental_bookings WHERE status != 'cancelled' AND payment_status = 'awaiting_verification'").first(),
+        env.DB.prepare("SELECT COUNT(*) AS cnt FROM rental_bookings WHERE status != 'cancelled' AND (status = 'pending' OR payment_status IN ('pending', 'awaiting_verification'))").first(),
+        env.DB.prepare('SELECT COUNT(*) AS cnt FROM products WHERE stock <= low_stock_threshold').first(),
+        env.DB.prepare("SELECT COUNT(*) AS cnt FROM carts WHERE status = 'active'").first(),
+        env.DB.prepare("SELECT COALESCE(SUM(total_amount), 0) AS total FROM orders WHERE status != 'cancelled'").first(),
+        env.DB.prepare("SELECT COALESCE(SUM(total_cost), 0) AS total FROM rental_bookings WHERE status IN ('confirmed', 'active', 'returned')").first(),
+        env.DB.prepare(
+          `SELECT * FROM orders
+           WHERE status != 'cancelled' AND (status = 'pending' OR payment_status IN ('pending', 'awaiting_verification'))
+           ORDER BY CASE WHEN payment_status = 'awaiting_verification' THEN 0 ELSE 1 END ASC, id DESC
+           LIMIT 15`
+        ).all(),
+        env.DB.prepare(
+          `SELECT * FROM rental_bookings
+           WHERE status != 'cancelled' AND (status = 'pending' OR payment_status IN ('pending', 'awaiting_verification'))
+           ORDER BY CASE WHEN payment_status = 'awaiting_verification' THEN 0 ELSE 1 END ASC, id DESC
+           LIMIT 10`
+        ).all(),
+        env.DB.prepare('SELECT * FROM orders ORDER BY id DESC LIMIT 5').all(),
+        env.DB.prepare('SELECT id, name, sku, stock, low_stock_threshold FROM products WHERE stock <= low_stock_threshold ORDER BY stock ASC LIMIT 6').all(),
+        env.DB.prepare(
+          'SELECT l.*, u.name AS admin_name FROM admin_activity_logs l LEFT JOIN users u ON u.id = l.admin_id ORDER BY l.id DESC LIMIT 8'
+        ).all(),
+      ]);
+
+      const hydratedPendingOrders = await hydrateOrders(env, pendingOrderRows.results || []);
+      const hydratedPendingRentals = await hydrateRentalBookings(env, pendingRentalRows.results || []);
+      const hydratedRecentOrders = await hydrateOrders(env, recentOrderRows.results || []);
+
+      return ok({
+        statistics: {
+          customers: Number(customersRow?.cnt ?? 0),
+          products: Number(productsRow?.cnt ?? 0),
+          categories: Number(categoriesRow?.cnt ?? 0),
+          packages: Number(packagesRow?.cnt ?? 0),
+          rental_items: Number(rentalsRow?.cnt ?? 0),
+          orders: Number(ordersRow?.cnt ?? 0),
+          rental_bookings: Number(bookingsRow?.cnt ?? 0),
+          pending_orders: Number(pendingOrdersRow?.cnt ?? 0),
+          awaiting_verification_orders: Number(awaitOrdersRow?.cnt ?? 0),
+          needs_approval_orders: Number(needsOrdersRow?.cnt ?? 0),
+          pending_rentals: Number(pendingRentalsRow?.cnt ?? 0),
+          awaiting_verification_rentals: Number(awaitRentalsRow?.cnt ?? 0),
+          needs_approval_rentals: Number(needsRentalsRow?.cnt ?? 0),
+          low_stock_products: Number(lowStockRow?.cnt ?? 0),
+          active_carts: Number(activeCartsRow?.cnt ?? 0),
+          total_sales: Math.round(Number(totalSalesRow?.total ?? 0) * 100) / 100,
+          rental_revenue: Math.round(Number(rentalRevRow?.total ?? 0) * 100) / 100,
+        },
+        pending_approvals: hydratedPendingOrders.map((o) => ({
+          id: o.id,
+          order_number: o.order_number,
+          customer_name: o.customer_name,
+          customer_email: o.customer_email,
+          customer_phone: o.customer_phone,
+          total_amount: o.total_amount,
+          payment_method: o.payment_method,
+          payment_status: o.payment_status,
+          payment_reference: o.payment_reference,
+          payment_confirmed_at: o.payment_confirmed_at,
+          status: o.status,
+          items_count: o.item_count,
+          items: o.items,
+          created_at: o.created_at,
+        })),
+        pending_rental_approvals: hydratedPendingRentals.map((b) => ({
+          id: b.id,
+          booking_number: b.booking_number,
+          rental_item_name: b.rental_item?.name ?? null,
+          customer_name: b.customer_name,
+          customer_phone: b.customer_phone,
+          start_date: b.start_date,
+          end_date: b.end_date,
+          duration_days: b.duration_days,
+          quantity: b.quantity,
+          total_cost: b.total_cost,
+          payment_status: b.payment_status,
+          payment_reference: b.payment_reference,
+          payment_confirmed_at: b.payment_confirmed_at,
+          status: b.status,
+          created_at: b.created_at,
+        })),
+        recent_orders: hydratedRecentOrders.map((o) => ({
+          id: o.id,
+          order_number: o.order_number,
+          customer_name: o.customer_name,
+          total_amount: o.total_amount,
+          payment_method: o.payment_method,
+          payment_reference: o.payment_reference,
+          status: o.status,
+          payment_status: o.payment_status,
+          created_at: o.created_at,
+        })),
+        low_stock_items: lowStockItems.results || [],
+        recent_activity: (recentLogs.results || []).map((l) => ({
+          id: Number(l.id),
+          admin_name: l.admin_name ?? 'Admin',
+          action: l.action,
+          description: l.description,
+          created_at: l.created_at,
+        })),
+      });
+    }
+
+    // Admin Carts Monitoring
+    if (method === 'GET' && path === '/admin/carts') {
+      const page = Math.max(1, parseInt(qs.get('page') || '1', 10));
+      const perPage = Math.max(1, Math.min(50, parseInt(qs.get('per_page') || '20', 10)));
+      const rows = await env.DB.prepare(
+        `SELECT c.*, u.name AS customer_name, u.email AS customer_email
+         FROM carts c JOIN users u ON u.id = c.user_id ORDER BY c.updated_at DESC LIMIT ? OFFSET ?`
+      )
+        .bind(perPage, (page - 1) * perPage)
+        .all();
+      const countRow = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM carts').first();
+      const list = [];
+      for (const c of rows.results || []) {
+        const built = await buildCartPayload(env, Number(c.user_id));
+        list.push({
+          id: Number(c.id),
+          status: c.status,
+          customer: { id: Number(c.user_id), name: c.customer_name, email: c.customer_email },
+          item_count: built.item_count,
+          estimated_total: built.total,
+        });
+      }
+      const meta = paginateMeta(Number(countRow?.cnt ?? 0), page, perPage);
+      return ok({ ...meta, data: list }, null, 200, { meta });
+    }
+
+    // Admin Activity Logs
+    if (method === 'GET' && path === '/admin/activity-logs') {
+      const page = Math.max(1, parseInt(qs.get('page') || '1', 10));
+      const perPage = Math.max(1, Math.min(50, parseInt(qs.get('per_page') || '20', 10)));
+      const countRow = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM admin_activity_logs').first();
+      const rows = await env.DB.prepare(
+        `SELECT l.*, u.name AS admin_name, u.email AS admin_email
+         FROM admin_activity_logs l LEFT JOIN users u ON u.id = l.admin_id
+         ORDER BY l.id DESC LIMIT ? OFFSET ?`
+      )
+        .bind(perPage, (page - 1) * perPage)
+        .all();
+      const list = (rows.results || []).map((l) => ({
+        id: Number(l.id),
+        action: l.action,
+        description: l.description,
+        admin: { id: l.admin_id ? Number(l.admin_id) : null, name: l.admin_name ?? 'Admin', email: l.admin_email ?? null },
+        created_at: l.created_at,
+      }));
+      const meta = paginateMeta(Number(countRow?.cnt ?? 0), page, perPage);
+      return ok({ ...meta, data: list }, null, 200, { meta });
+    }
+
+    // Admin Orders
+    if (method === 'GET' && path === '/admin/orders') {
+      const page = Math.max(1, parseInt(qs.get('page') || '1', 10));
+      const perPage = Math.max(1, Math.min(100, parseInt(qs.get('per_page') || '20', 10)));
+      const search = (qs.get('search') || '').trim();
+      const status = (qs.get('status') || '').trim();
+      const paymentStatus = (qs.get('payment_status') || '').trim();
+      const needsApproval = qs.get('needs_approval') === '1' || qs.get('needs_approval') === 'true';
+
+      const where = ['1=1'];
+      const params = [];
+      if (search) {
+        where.push('(o.order_number LIKE ? OR o.customer_name LIKE ? OR u.name LIKE ? OR u.email LIKE ?)');
+        params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+      }
+      if (status) {
+        where.push('o.status = ?');
+        params.push(status);
+      }
+      if (paymentStatus) {
+        where.push('o.payment_status = ?');
+        params.push(paymentStatus);
+      }
+      if (needsApproval) {
+        where.push("o.status != 'cancelled' AND (o.status = 'pending' OR o.payment_status IN ('pending', 'awaiting_verification'))");
+      }
+
+      const orderSql = needsApproval
+        ? "CASE WHEN o.payment_status = 'awaiting_verification' THEN 0 WHEN o.status = 'pending' THEN 1 ELSE 2 END ASC, o.id DESC"
+        : 'o.id DESC';
+      const whereClause = where.join(' AND ');
+
+      const countRow = await env.DB.prepare(
+        `SELECT COUNT(*) AS cnt FROM orders o LEFT JOIN users u ON u.id = o.user_id WHERE ${whereClause}`
+      )
+        .bind(...params)
+        .first();
+      const rows = await env.DB.prepare(
+        `SELECT o.* FROM orders o LEFT JOIN users u ON u.id = o.user_id WHERE ${whereClause} ORDER BY ${orderSql} LIMIT ? OFFSET ?`
+      )
+        .bind(...params, perPage, (page - 1) * perPage)
+        .all();
+
+      const hydrated = await hydrateOrders(env, rows.results || []);
+      const meta = paginateMeta(Number(countRow?.cnt ?? 0), page, perPage);
+      return ok({ ...meta, data: hydrated }, null, 200, { meta });
+    }
+
+    if (method === 'GET' && (match = path.match(/^\/admin\/orders\/(\d+)$/))) {
+      const order = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(parseInt(match[1], 10)).first();
+      if (!order) return err('Order not found.', 404);
+      const [hydrated] = await hydrateOrders(env, [order]);
+      return ok(hydrated);
+    }
+
+    if (method === 'PATCH' && (match = path.match(/^\/admin\/orders\/(\d+)\/status$/))) {
+      const orderId = parseInt(match[1], 10);
+      const body = await readBody(request);
+      const newStatus = String(body.status || '').trim();
+      if (!['pending', 'paid', 'processing', 'shipped', 'completed', 'cancelled'].includes(newStatus)) {
+        return err('Invalid order status.', 422);
+      }
+
+      const order = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(orderId).first();
+      if (!order) return err('Order not found.', 404);
+
+      const oldStatus = order.status;
+      const oldPayment = order.payment_status;
+      const newPaymentStatus = body.payment_status
+        ? String(body.payment_status).trim()
+        : newStatus === 'paid'
+          ? 'paid'
+          : newStatus === 'cancelled' && oldPayment !== 'paid'
+            ? 'failed'
+            : oldPayment;
+
+      const restoreStmts = [];
+      if (newStatus === 'cancelled' && oldStatus !== 'cancelled') {
+        const items = (await env.DB.prepare('SELECT * FROM order_items WHERE order_id = ?').bind(orderId).all()).results || [];
+        for (const it of items) {
+          if (it.product_id) {
+            restoreStmts.push(env.DB.prepare('UPDATE products SET stock = stock + ? WHERE id = ?').bind(Number(it.quantity), it.product_id));
+          }
+          if (it.package_id) {
+            restoreStmts.push(env.DB.prepare('UPDATE packages SET stock = stock + ? WHERE id = ?').bind(Number(it.quantity), it.package_id));
+          }
+        }
+      }
+
+      await env.DB.batch([
+        ...restoreStmts,
+        env.DB.prepare('UPDATE orders SET status = ?, payment_status = ?, updated_at = ? WHERE id = ?')
+          .bind(newStatus, newPaymentStatus, nowIso(), orderId),
+      ]);
+
+      const methodLabel = String(order.payment_method || 'qris').toUpperCase();
+      const desc =
+        newPaymentStatus === 'paid' && oldPayment !== 'paid'
+          ? `${user.name} approved ${methodLabel} payment & accepted order ${order.order_number} (status: ${newStatus}).`
+          : newStatus === 'cancelled' && oldStatus !== 'cancelled'
+            ? `${user.name} rejected/cancelled order ${order.order_number} (${methodLabel}, payment_status: ${newPaymentStatus}).`
+            : `${user.name} updated order ${order.order_number} from ${oldStatus} to ${newStatus}.`;
+
+      await logActivity(
+        env,
+        user.id,
+        'update_order_status',
+        'Order',
+        orderId,
+        desc,
+        { status: oldStatus, payment_status: oldPayment },
+        { status: newStatus, payment_status: newPaymentStatus },
+        request
+      );
+
+      const updated = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(orderId).first();
+      const [hydrated] = await hydrateOrders(env, [updated]);
+      return ok(hydrated, 'Order status updated.');
+    }
+
+    // Admin Categories CRUD
+    if (method === 'GET' && path === '/admin/categories') {
+      const rows = await env.DB.prepare(
+        `SELECT c.*, (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id) AS products_count
+         FROM categories c ORDER BY c.id DESC`
+      ).all();
+      return ok((rows.results || []).map(formatCategory));
+    }
+    if (method === 'POST' && path === '/admin/categories') {
+      const body = await readBody(request);
+      const name = String(body.name || '').trim();
+      if (!name) return err('Category name is required.', 422);
+      const slug = slugify(body.slug || name);
+      const dup = await env.DB.prepare('SELECT id FROM categories WHERE name = ? OR slug = ?').bind(name, slug).first();
+      if (dup) return err('Category name or slug already exists.', 422);
+      const ts = nowIso();
+      const ins = await env.DB.prepare(
+        'INSERT INTO categories (name, slug, description, image_url, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?)'
+      )
+        .bind(name, slug, body.description ?? null, body.image_url ?? null, ts, ts)
+        .run();
+      await logActivity(env, user.id, 'create_category', 'Category', ins.meta.last_row_id, `${user.name} created category ${name}.`, null, null, request);
+      const created = await env.DB.prepare('SELECT * FROM categories WHERE id = ?').bind(ins.meta.last_row_id).first();
+      return ok(formatCategory(created), 'Category created.', 201);
+    }
+    if ((method === 'PUT' || method === 'PATCH') && (match = path.match(/^\/admin\/categories\/(\d+)$/))) {
+      const catId = parseInt(match[1], 10);
+      const body = await readBody(request);
+      const existing = await env.DB.prepare('SELECT * FROM categories WHERE id = ?').bind(catId).first();
+      if (!existing) return err('Category not found.', 404);
+      const name = String(body.name || existing.name).trim();
+      const slug = slugify(body.slug || name);
+      await env.DB.prepare('UPDATE categories SET name = ?, slug = ?, description = ?, updated_at = ? WHERE id = ?')
+        .bind(name, slug, body.description ?? existing.description, nowIso(), catId)
+        .run();
+      await logActivity(env, user.id, 'update_category', 'Category', catId, `${user.name} updated category ${name}.`, null, null, request);
+      const updated = await env.DB.prepare('SELECT * FROM categories WHERE id = ?').bind(catId).first();
+      return ok(formatCategory(updated), 'Category updated.');
+    }
+    if (method === 'DELETE' && (match = path.match(/^\/admin\/categories\/(\d+)$/))) {
+      const catId = parseInt(match[1], 10);
+      const used = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM products WHERE category_id = ?').bind(catId).first();
+      if (Number(used?.cnt ?? 0) > 0) return err('Cannot delete category that is still used by products.', 422);
+      await env.DB.prepare('DELETE FROM categories WHERE id = ?').bind(catId).run();
+      await logActivity(env, user.id, 'delete_category', 'Category', catId, `${user.name} deleted category #${catId}.`, null, null, request);
+      return ok(null, 'Category deleted.');
+    }
+
+    // Admin Products CRUD
+    if (method === 'GET' && path === '/admin/products') {
+      const search = (qs.get('search') || '').trim();
+      const lowStock = qs.get('low_stock') === '1';
+      const where = ['1=1'];
+      const params = [];
+      if (search) {
+        where.push('(name LIKE ? OR sku LIKE ? OR series LIKE ?)');
+        params.push(`%${search}%`, `%${search}%`, `%${search}%`);
+      }
+      if (lowStock) where.push('stock <= low_stock_threshold');
+      const rows = await env.DB.prepare(`SELECT * FROM products WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT 50`)
+        .bind(...params)
+        .all();
+      return ok(await hydrateProducts(env, rows.results || []));
+    }
+    if (method === 'POST' && path === '/admin/products') {
+      const body = await readBody(request);
+      const name = String(body.name || '').trim();
+      const sku = String(body.sku || '').trim();
+      if (!name || !sku || body.category_id == null) return err('Category, name, and SKU are required.', 422);
+      const slug = slugify(`${name}-${randomCode(4)}`);
+      const ts = nowIso();
+      const ins = await env.DB.prepare(
+        `INSERT INTO products (category_id, name, slug, sku, series, manufacturer, scale, product_type, description, price, compare_at_price, stock, is_featured, is_active, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+        .bind(
+          parseInt(body.category_id, 10),
+          name,
+          slug,
+          sku,
+          body.series ?? null,
+          body.manufacturer ?? null,
+          body.scale ?? null,
+          body.product_type ?? 'anime_figure',
+          body.description ?? null,
+          Number(body.price ?? 0),
+          body.compare_at_price != null ? Number(body.compare_at_price) : null,
+          parseInt(body.stock ?? 0, 10),
+          body.is_featured ? 1 : 0,
+          body.is_active === false ? 0 : 1,
+          ts,
+          ts
+        )
+        .run();
+      if (body.image_url) {
+        await env.DB.prepare('INSERT INTO product_images (product_id, image_url, is_primary, sort_order, created_at) VALUES (?, ?, 1, 0, ?)')
+          .bind(ins.meta.last_row_id, String(body.image_url).trim(), ts)
+          .run();
+      }
+      const created = await env.DB.prepare('SELECT * FROM products WHERE id = ?').bind(ins.meta.last_row_id).first();
+      const [hydrated] = await hydrateProducts(env, [created]);
+      return ok(hydrated, 'Product created.', 201);
+    }
+    if ((method === 'PUT' || method === 'PATCH') && (match = path.match(/^\/admin\/products\/(\d+)$/))) {
+      const prodId = parseInt(match[1], 10);
+      const body = await readBody(request);
+      const existing = await env.DB.prepare('SELECT * FROM products WHERE id = ?').bind(prodId).first();
+      if (!existing) return err('Product not found.', 404);
+      const ts = nowIso();
+      await env.DB.prepare(
+        `UPDATE products SET category_id = ?, name = ?, sku = ?, series = ?, scale = ?, product_type = ?, description = ?, price = ?, compare_at_price = ?, stock = ?, is_featured = ?, is_active = ?, updated_at = ? WHERE id = ?`
+      )
+        .bind(
+          body.category_id != null ? parseInt(body.category_id, 10) : existing.category_id,
+          body.name ?? existing.name,
+          body.sku ?? existing.sku,
+          body.series ?? existing.series,
+          body.scale ?? existing.scale,
+          body.product_type ?? existing.product_type,
+          body.description ?? existing.description,
+          body.price != null ? Number(body.price) : existing.price,
+          body.compare_at_price !== undefined ? (body.compare_at_price != null ? Number(body.compare_at_price) : null) : existing.compare_at_price,
+          body.stock != null ? parseInt(body.stock, 10) : existing.stock,
+          body.is_featured !== undefined ? (body.is_featured ? 1 : 0) : existing.is_featured,
+          body.is_active !== undefined ? (body.is_active ? 1 : 0) : existing.is_active,
+          ts,
+          prodId
+        )
+        .run();
+      if (body.image_url) {
+        await env.DB.prepare('DELETE FROM product_images WHERE product_id = ?').bind(prodId).run();
+        await env.DB.prepare('INSERT INTO product_images (product_id, image_url, is_primary, sort_order, created_at) VALUES (?, ?, 1, 0, ?)')
+          .bind(prodId, String(body.image_url).trim(), ts)
+          .run();
+      }
+      const updated = await env.DB.prepare('SELECT * FROM products WHERE id = ?').bind(prodId).first();
+      const [hydrated] = await hydrateProducts(env, [updated]);
+      return ok(hydrated, 'Product updated.');
+    }
+    if (method === 'PATCH' && (match = path.match(/^\/admin\/products\/(\d+)\/stock$/))) {
+      const prodId = parseInt(match[1], 10);
+      const body = await readBody(request);
+      const stock = Math.max(0, parseInt(body.stock ?? 0, 10));
+      await env.DB.prepare('UPDATE products SET stock = ?, updated_at = ? WHERE id = ?').bind(stock, nowIso(), prodId).run();
+      const updated = await env.DB.prepare('SELECT * FROM products WHERE id = ?').bind(prodId).first();
+      const [hydrated] = await hydrateProducts(env, [updated]);
+      return ok(hydrated, 'Stock updated.');
+    }
+    if (method === 'DELETE' && (match = path.match(/^\/admin\/products\/(\d+)$/))) {
+      await env.DB.prepare('DELETE FROM products WHERE id = ?').bind(parseInt(match[1], 10)).run();
+      return ok(null, 'Product deleted.');
+    }
+
+    // Admin Packages CRUD
+    if (method === 'GET' && path === '/admin/packages') {
+      const rows = await env.DB.prepare('SELECT * FROM packages ORDER BY id DESC LIMIT 50').all();
+      return ok(await hydratePackages(env, rows.results || []));
+    }
+    if (method === 'POST' && path === '/admin/packages') {
+      const body = await readBody(request);
+      const name = String(body.name || '').trim();
+      const sku = String(body.sku || '').trim();
+      if (!name || !sku) return err('Name and SKU are required.', 422);
+      const ts = nowIso();
+      const ins = await env.DB.prepare(
+        `INSERT INTO packages (category_id, name, slug, sku, package_type, description, image_url, price, compare_at_price, stock, availability_status, preorder_estimate, is_featured, is_active, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+        .bind(
+          body.category_id ?? 5,
+          name,
+          slugify(`${name}-${randomCode(4)}`),
+          sku,
+          body.package_type ?? 'character_diorama',
+          body.description ?? null,
+          body.image_url ?? null,
+          Number(body.price ?? 0),
+          body.compare_at_price != null ? Number(body.compare_at_price) : null,
+          parseInt(body.stock ?? 0, 10),
+          body.availability_status ?? 'ready_stock',
+          body.preorder_estimate ?? null,
+          body.is_featured ? 1 : 0,
+          body.is_active === false ? 0 : 1,
+          ts,
+          ts
+        )
+        .run();
+      for (const comp of body.components || []) {
+        await env.DB.prepare(
+          'INSERT INTO package_components (package_id, product_id, component_name, component_type, quantity, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+        )
+          .bind(ins.meta.last_row_id, comp.product_id ?? null, comp.component_name, comp.component_type ?? 'figure', parseInt(comp.quantity ?? 1, 10), ts)
+          .run();
+      }
+      const created = await env.DB.prepare('SELECT * FROM packages WHERE id = ?').bind(ins.meta.last_row_id).first();
+      const [hydrated] = await hydratePackages(env, [created]);
+      return ok(hydrated, 'Package created.', 201);
+    }
+    if ((method === 'PUT' || method === 'PATCH') && (match = path.match(/^\/admin\/packages\/(\d+)$/))) {
+      const pkgId = parseInt(match[1], 10);
+      const body = await readBody(request);
+      const existing = await env.DB.prepare('SELECT * FROM packages WHERE id = ?').bind(pkgId).first();
+      if (!existing) return err('Package not found.', 404);
+      const ts = nowIso();
+      await env.DB.prepare(
+        `UPDATE packages SET name = ?, sku = ?, package_type = ?, description = ?, image_url = ?, price = ?, stock = ?, availability_status = ?, preorder_estimate = ?, is_featured = ?, updated_at = ? WHERE id = ?`
+      )
+        .bind(
+          body.name ?? existing.name,
+          body.sku ?? existing.sku,
+          body.package_type ?? existing.package_type,
+          body.description ?? existing.description,
+          body.image_url ?? existing.image_url,
+          body.price != null ? Number(body.price) : existing.price,
+          body.stock != null ? parseInt(body.stock, 10) : existing.stock,
+          body.availability_status ?? existing.availability_status,
+          body.preorder_estimate ?? existing.preorder_estimate,
+          body.is_featured !== undefined ? (body.is_featured ? 1 : 0) : existing.is_featured,
+          ts,
+          pkgId
+        )
+        .run();
+      if (Array.isArray(body.components)) {
+        await env.DB.prepare('DELETE FROM package_components WHERE package_id = ?').bind(pkgId).run();
+        for (const comp of body.components) {
+          await env.DB.prepare(
+            'INSERT INTO package_components (package_id, product_id, component_name, component_type, quantity, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+          )
+            .bind(pkgId, comp.product_id ?? null, comp.component_name, comp.component_type ?? 'figure', parseInt(comp.quantity ?? 1, 10), ts)
+            .run();
+        }
+      }
+      const updated = await env.DB.prepare('SELECT * FROM packages WHERE id = ?').bind(pkgId).first();
+      const [hydrated] = await hydratePackages(env, [updated]);
+      return ok(hydrated, 'Package updated.');
+    }
+    if (method === 'DELETE' && (match = path.match(/^\/admin\/packages\/(\d+)$/))) {
+      await env.DB.prepare('DELETE FROM packages WHERE id = ?').bind(parseInt(match[1], 10)).run();
+      return ok(null, 'Package deleted.');
+    }
+
+    // Admin Rentals CRUD & Bookings
+    if (method === 'GET' && path === '/admin/rentals') {
+      const rows = await env.DB.prepare('SELECT * FROM rental_items ORDER BY id DESC LIMIT 50').all();
+      return ok(await hydrateRentals(env, rows.results || []));
+    }
+    if (method === 'POST' && path === '/admin/rentals') {
+      const body = await readBody(request);
+      const name = String(body.name || '').trim();
+      const sku = String(body.sku || '').trim();
+      if (!name || !sku) return err('Name and SKU are required.', 422);
+      const ts = nowIso();
+      const ins = await env.DB.prepare(
+        `INSERT INTO rental_items (category_id, name, slug, sku, series, scale, description, image_url, daily_rate, deposit_amount, total_units, is_featured, is_active, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+        .bind(
+          body.category_id ?? 1,
+          name,
+          slugify(`${name}-${randomCode(4)}`),
+          sku,
+          body.series ?? null,
+          body.scale ?? null,
+          body.description ?? null,
+          body.image_url ?? null,
+          Number(body.daily_rate ?? 0),
+          Number(body.deposit_amount ?? 0),
+          parseInt(body.total_units ?? 1, 10),
+          body.is_featured ? 1 : 0,
+          1,
+          ts,
+          ts
+        )
+        .run();
+      const created = await env.DB.prepare('SELECT * FROM rental_items WHERE id = ?').bind(ins.meta.last_row_id).first();
+      const [hydrated] = await hydrateRentals(env, [created]);
+      return ok(hydrated, 'Rental item created.', 201);
+    }
+    if ((method === 'PUT' || method === 'PATCH') && (match = path.match(/^\/admin\/rentals\/(\d+)$/))) {
+      const id = parseInt(match[1], 10);
+      const body = await readBody(request);
+      const existing = await env.DB.prepare('SELECT * FROM rental_items WHERE id = ?').bind(id).first();
+      if (!existing) return err('Rental item not found.', 404);
+      await env.DB.prepare(
+        'UPDATE rental_items SET name = ?, sku = ?, series = ?, scale = ?, daily_rate = ?, deposit_amount = ?, total_units = ?, image_url = ?, description = ?, is_featured = ?, updated_at = ? WHERE id = ?'
+      )
+        .bind(
+          body.name ?? existing.name,
+          body.sku ?? existing.sku,
+          body.series ?? existing.series,
+          body.scale ?? existing.scale,
+          body.daily_rate != null ? Number(body.daily_rate) : existing.daily_rate,
+          body.deposit_amount != null ? Number(body.deposit_amount) : existing.deposit_amount,
+          body.total_units != null ? parseInt(body.total_units, 10) : existing.total_units,
+          body.image_url ?? existing.image_url,
+          body.description ?? existing.description,
+          body.is_featured !== undefined ? (body.is_featured ? 1 : 0) : existing.is_featured,
+          nowIso(),
+          id
+        )
+        .run();
+      const updated = await env.DB.prepare('SELECT * FROM rental_items WHERE id = ?').bind(id).first();
+      const [hydrated] = await hydrateRentals(env, [updated]);
+      return ok(hydrated, 'Rental item updated.');
+    }
+    if (method === 'DELETE' && (match = path.match(/^\/admin\/rentals\/(\d+)$/))) {
+      await env.DB.prepare('DELETE FROM rental_items WHERE id = ?').bind(parseInt(match[1], 10)).run();
+      return ok(null, 'Rental item deleted.');
+    }
+
+    if (method === 'GET' && path === '/admin/rental-bookings') {
+      const status = (qs.get('status') || '').trim();
+      const paymentStatus = (qs.get('payment_status') || '').trim();
+      const where = ['1=1'];
+      const params = [];
+      if (status) {
+        where.push('status = ?');
+        params.push(status);
+      }
+      if (paymentStatus) {
+        where.push('payment_status = ?');
+        params.push(paymentStatus);
+      }
+      const rows = await env.DB.prepare(
+        `SELECT * FROM rental_bookings WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT 50`
+      )
+        .bind(...params)
+        .all();
+      return ok(await hydrateRentalBookings(env, rows.results || []));
+    }
+
+    if (method === 'PATCH' && (match = path.match(/^\/admin\/rental-bookings\/(\d+)\/status$/))) {
+      const id = parseInt(match[1], 10);
+      const body = await readBody(request);
+      const newStatus = String(body.status || '').trim();
+      if (!['pending', 'confirmed', 'active', 'returned', 'cancelled'].includes(newStatus)) {
+        return err('Invalid rental status.', 422);
+      }
+      const b = await env.DB.prepare('SELECT * FROM rental_bookings WHERE id = ?').bind(id).first();
+      if (!b) return err('Rental booking not found.', 404);
+
+      const oldStatus = b.status;
+      const oldPayment = b.payment_status;
+      if (ACTIVE_RENTAL_STATUSES.includes(newStatus) && !ACTIVE_RENTAL_STATUSES.includes(oldStatus)) {
+        const item = await env.DB.prepare('SELECT total_units FROM rental_items WHERE id = ?').bind(b.rental_item_id).first();
+        const reserved = await getBookedUnits(env, b.rental_item_id, b.start_date, b.end_date, id);
+        const avail = Math.max(0, Number(item?.total_units ?? 0) - reserved);
+        if (avail < Number(b.quantity)) {
+          return err(`Cannot restore booking: only ${avail} unit(s) available for those dates.`, 422);
+        }
+      }
+
+      const newPaymentStatus = body.payment_status
+        ? String(body.payment_status).trim()
+        : newStatus === 'cancelled' && oldPayment !== 'paid'
+          ? 'failed'
+          : oldPayment;
+      const ts = nowIso();
+      await env.DB.prepare(
+        `UPDATE rental_bookings SET status = ?, payment_status = ?, admin_notes = COALESCE(?, admin_notes),
+         confirmed_at = CASE WHEN ? = 'confirmed' AND confirmed_at IS NULL THEN ? ELSE confirmed_at END,
+         returned_at = CASE WHEN ? = 'returned' AND returned_at IS NULL THEN ? ELSE returned_at END,
+         updated_at = ? WHERE id = ?`
+      )
+        .bind(newStatus, newPaymentStatus, body.admin_notes ?? null, newStatus, ts, newStatus, ts, ts, id)
+        .run();
+
+      const desc =
+        newPaymentStatus === 'paid' && oldPayment !== 'paid'
+          ? `${user.name} approved payment & updated rental ${b.booking_number} to ${newStatus}.`
+          : `${user.name} updated rental ${b.booking_number} from ${oldStatus} to ${newStatus} (payment: ${newPaymentStatus}).`;
+      await logActivity(env, user.id, 'update_rental_status', 'RentalBooking', id, desc, { status: oldStatus, payment_status: oldPayment }, { status: newStatus, payment_status: newPaymentStatus }, request);
+
+      const updated = await env.DB.prepare('SELECT * FROM rental_bookings WHERE id = ?').bind(id).first();
+      const [hydrated] = await hydrateRentalBookings(env, [updated]);
+      return ok(hydrated, 'Rental booking status updated.');
+    }
+  }
+
+  return err('Endpoint not found.', 404);
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith('/api/v1')) {
+      try {
+        return await handleApi(request, env, url);
+      } catch (e) {
+        return err(`Server error: ${e.message || String(e)}`, 500);
+      }
+    }
+    return env.ASSETS.fetch(request);
+  },
+};

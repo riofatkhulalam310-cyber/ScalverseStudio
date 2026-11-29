@@ -1,33 +1,29 @@
-# Panduan Deploy ScaleVerse Studio (Gratis & Online)
+# Panduan Deploy ScaleVerse Studio (Gratis 24 Jam Tanpa Kartu Visa)
 
-## 1. Arsitektur Produksi Gratis
-- **Frontend (Flutter Web):** **Cloudflare Workers Static Assets** (`*.workers.dev`) — gratis permanen, HTTPS otomatis, tidak pernah *sleep*.
-- **Backend API (Laravel 12):**
-  - **Mode Cepat (Demo / Uji Coba):** Backend lokal diarahkan lewat **Cloudflare Quick Tunnel** (`https://*.trycloudflare.com`) selama laptop menyala.
-  - **Mode Permanen 24 Jam (Gratis):** Deploy repo ini ke **Render.com** (Free Web Service memakai `Dockerfile` + `render.yaml`) dengan database gratis **TiDB Cloud Serverless** (kompatibel MySQL) atau **Neon** (PostgreSQL).
-
----
-
-## 2. Cara Deploy Backend Permanen 24 Jam di Render.com (Gratis)
-1. **Buat Database Gratis (Pilih Salah Satu):**
-   - **TiDB Cloud Serverless (MySQL):** Buat cluster gratis, buat database `scaleverse_studio`, lalu catat `Host`, `Port` (`4000`), `Username`, dan `Password`.
-   - **Neon.tech (PostgreSQL):** Buat project gratis, ubah `DB_CONNECTION=pgsql` dan `DB_PORT=5432` pada env Render.
-2. **Push Project Ini ke GitHub:**
-   - Pastikan `Dockerfile`, `docker/nginx.conf`, `docker/start.sh`, dan `render.yaml` ikut ter-commit.
-3. **Deploy di Render.com:**
-   - Login ke Render -> **New +** -> **Blueprint** (atau **Web Service** -> pilih repo GitHub -> Runtime **Docker** -> Plan **Free**).
-   - Isi Environment Variables database (`DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`). `APP_KEY` dibuat otomatis.
-   - Setelah status **Live**, buka `https://<nama-service>.onrender.com/api/v1/health` untuk memastikan API aktif.
-   - **Penting:** Setelah seeding awal selesai, ubah `SEED_ON_BOOT` menjadi `false` di dashboard Render.
+## 1. Arsitektur Live Sekarang (100% Cloudflare — Online 24 Jam)
+- **Website & API Endpoint:** `https://scaleverse-studio.scaleverse-studio.workers.dev`
+- **Frontend (Flutter Web Static Assets):** Disajikan langsung dari Cloudflare Workers Static Assets (`mobile/build/web`) dengan SPA routing (`not_found_handling: single-page-application`).
+- **Backend API (`/api/v1/*`):** Berjalan di Cloudflare Worker (`cloudflare-worker/src/worker.js`) dengan autentikasi PBKDF2-SHA256 + Bearer token, keranjang belanja, checkout QRIS, multi-admin approval queue, katalog produk, paket diorama, dan rental miniatur.
+- **Database Cloud Permanen (Gratis):** **Cloudflare D1** (`scaleverse-studio-db`) memakai skema di `cloudflare-worker/schema.sql` dan seed awal di `cloudflare-worker/seed_catalog.sql`.
+- **Tidak butuh laptop menyala & tidak butuh kartu Visa.**
 
 ---
 
-## 3. Sambungkan Frontend Cloudflare ke URL Render Permanen
-Setelah URL backend Render aktif (misalnya `https://scaleverse-studio-api.onrender.com`):
+## 2. Struktur File Cloudflare Worker + D1
+- `cloudflare-worker/src/worker.js` — Router API `/api/v1/*` + fallback `env.ASSETS.fetch(request)`.
+- `cloudflare-worker/schema.sql` — Skema tabel D1 (SQLite serverless).
+- `cloudflare-worker/seed_catalog.sql` — Data awal kategori, produk, paket diorama, item rental, dan role.
 
-1. **Build ulang Flutter Web:**
-   ```powershell
-   cd mobile
-   flutter build web --release --dart-define=API_BASE_URL=https://scaleverse-studio-api.onrender.com/api/v1
-   ```
-2. **Deploy ulang hasil `mobile/build/web` ke Cloudflare Workers** (atau hubungkan `mobile/build/web` lewat `npx wrangler deploy` / Cloudflare dashboard / `cf`).
+---
+
+## 3. Cara Rebuild & Update Frontend Flutter Web
+```powershell
+cd mobile
+flutter build web --release --dart-define=API_BASE_URL=https://scaleverse-studio.scaleverse-studio.workers.dev/api/v1
+```
+Lalu unggah ulang aset `mobile/build/web` dan `cloudflare-worker/src/worker.js` ke Cloudflare Worker `scaleverse-studio` (binding D1 `DB`).
+
+---
+
+## 4. Alternatif Backend Laravel Container (Jika Ingin Pakai Docker)
+File container Laravel tetap tersedia di repo (`Dockerfile`, `docker/nginx.conf`, `docker/start.sh`, `render.yaml`) apabila suatu saat ingin menjalankan backend Laravel PHP 8.3 di **Hugging Face Spaces (Docker, gratis tanpa kartu)**, **VPS**, atau **Render / Azure** bersama MySQL/PostgreSQL (**TiDB Cloud** / **Neon**).
