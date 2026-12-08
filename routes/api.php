@@ -17,6 +17,7 @@ use App\Http\Controllers\Api\V1\Customer\NotificationController;
 use App\Http\Controllers\Api\V1\Customer\OrderController;
 use App\Http\Controllers\Api\V1\Customer\PackageCatalogController;
 use App\Http\Controllers\Api\V1\Customer\PaymentController;
+use App\Http\Controllers\Api\V1\Customer\RecommendationController;
 use App\Http\Controllers\Api\V1\Customer\RentalBookingController;
 use App\Http\Controllers\Api\V1\Customer\RentalCatalogController;
 use App\Http\Controllers\Api\V1\Customer\ReviewController;
@@ -54,6 +55,8 @@ Route::prefix('v1')->group(function () {
     Route::get('/shipping/rates', [ShippingAndCouponController::class, 'shippingRates']);
     Route::get('/coupons', [ShippingAndCouponController::class, 'coupons']);
     Route::get('/catalog/products/{slug}/reviews', [ReviewController::class, 'index']);
+    Route::post('/interactions', [RecommendationController::class, 'track']);
+    Route::get('/recommendations/fyp', [RecommendationController::class, 'fyp']);
 
     // Authentication
     Route::prefix('auth')->group(function () {

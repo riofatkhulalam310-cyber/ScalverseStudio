@@ -10,6 +10,7 @@ class Product extends Model
 {
     protected $fillable = [
         'category_id',
+        'sub_category',
         'name',
         'slug',
         'sku',
@@ -17,6 +18,7 @@ class Product extends Model
         'manufacturer',
         'scale',
         'product_type',
+        'tags',
         'description',
         'price',
         'compare_at_price',
@@ -32,6 +34,7 @@ class Product extends Model
         return [
             'price' => 'decimal:2',
             'compare_at_price' => 'decimal:2',
+            'tags' => 'array',
             'is_featured' => 'boolean',
             'is_active' => 'boolean',
         ];
@@ -50,6 +53,11 @@ class Product extends Model
     public function primaryImage(): HasMany
     {
         return $this->hasMany(ProductImage::class)->where('is_primary', true)->limit(1);
+    }
+
+    public function reviews(): HasMany
+    {
+        return $this->hasMany(ProductReview::class);
     }
 
     public function getIsLowStockAttribute(): bool

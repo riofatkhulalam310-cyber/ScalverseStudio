@@ -79,3 +79,56 @@ INSERT OR IGNORE INTO product_reviews (id, product_id, user_id, reviewer_name, r
   (3, 2, 4, 'Dimas Ardi', 5, 'Efek Rasenshuriken tembus cahayanya keren pas kena lampu lemari display.', 1),
   (4, 3, 4, 'Kenji Wijaya', 5, 'Pose Gear 5 ikonik, finishing matte-nya halus tanpa cacat.', 1),
   (5, 4, 4, 'Fajar Nugroho', 4, 'Aura ring base-nya kokoh, pengiriman cepat sampai tujuan.', 1);
+
+UPDATE products SET sub_category = 'naruto-statue', tags = '["naruto","itachi","akatsuki","uchiha","1/7","scale","anime","statue","shinobi"]' WHERE id = 1;
+UPDATE products SET sub_category = 'naruto-statue', tags = '["naruto","uzumaki","sage","rasenshuriken","1/7","scale","anime","shinobi"]' WHERE id = 2;
+UPDATE products SET sub_category = 'one-piece-statue', tags = '["one piece","luffy","gear 5","nika","1/8","scale","anime","pirate"]' WHERE id = 3;
+UPDATE products SET sub_category = 'dragon-ball-statue', tags = '["dragon ball","goku","ultra instinct","saiyan","1/7","scale","anime"]' WHERE id = 4;
+UPDATE products SET sub_category = 'isekai-statue', tags = '["rezero","rem","maid","1/7","scale","anime","good smile"]' WHERE id = 5;
+UPDATE products SET sub_category = 'shonen-statue', tags = '["chainsaw man","makima","devil","1/7","scale","anime","good smile"]' WHERE id = 6;
+UPDATE products SET sub_category = 'chibi-nendoroid', tags = '["attack on titan","levi","ackerman","nendoroid","chibi","good smile"]' WHERE id = 7;
+UPDATE products SET sub_category = 'chibi-nendoroid', tags = '["darling in the franxx","zero two","nendoroid","chibi","good smile"]' WHERE id = 8;
+UPDATE products SET sub_category = 'shf-articulated', tags = '["jujutsu kaisen","gojo","satoru","shf","figuarts","action figure","1/12"]' WHERE id = 9;
+UPDATE products SET sub_category = 'mecha-diecast', tags = '["gundam","rx-78-2","mecha","diecast","chogokin","metal","robot","1/100"]' WHERE id = 10;
+UPDATE products SET sub_category = 'shrine-diorama', tags = '["diorama","torii","shrine","led","miniature","1/7","display","japan"]' WHERE id = 11;
+UPDATE products SET sub_category = 'resin-bust', tags = '["custom","resin","bust","miniature","hand painted","1/6","obsidian"]' WHERE id = 12;
+
+INSERT OR IGNORE INTO products (id, category_id, sub_category, name, slug, sku, series, manufacturer, scale, product_type, tags, description, price, compare_at_price, stock, sales_count, low_stock_threshold, is_featured, is_active) VALUES
+  (13, 1, 'shonen-statue', 'Kamado Tanjiro — Hinokami Kagura 1/7 Scale', 'tanjiro-hinokami-kagura-1-7', 'SVS-TANJIRO-1-7', 'Demon Slayer', 'Aniplex', '1/7', 'anime_figure', '["demon slayer","tanjiro","hinokami","katana","1/7","scale","anime"]', 'Translucent flame dance vortex surrounding Tanjiro with Nichirin blade and studio weathered plinth.', 1050000, 1250000, 14, 118, 5, 1, 1),
+  (14, 1, 'one-piece-statue', 'Roronoa Zoro — King of Hell 1/7 Scale', 'zoro-king-of-hell-1-7', 'SVS-ZORO-KOH', 'One Piece', 'Megahouse', '1/7', 'anime_figure', '["one piece","zoro","roronoa","katana","1/7","scale","anime"]', 'Three-sword style Zoro enveloped in emerald Conqueror Haki lightning effects.', 1280000, 1490000, 11, 104, 5, 0, 1),
+  (15, 1, 'naruto-statue', 'Uchiha Sasuke — Rinnegan Susanoo 1/7 Scale', 'sasuke-rinnegan-1-7', 'SVS-SASUKE-1-7', 'Naruto Shippuden', 'ScaleVerse Premier', '1/7', 'anime_figure', '["naruto","sasuke","uchiha","rinnegan","susanoo","1/7","scale"]', 'Rinnegan Sasuke framed by translucent violet Susanoo ribcage and Chidori sparks.', 1150000, 1350000, 9, 95, 5, 0, 1),
+  (16, 2, 'shf-articulated', 'Eren Yeager — Attack Titan 1/12 Figma Action Figure', 'eren-yeager-figma-1-12', 'MAX-EREN-FIGMA', 'Attack on Titan', 'Max Factory', '1/12', 'action_figure', '["attack on titan","eren","figma","action figure","1/12","articulated"]', 'Highly poseable Survey Corps Eren with ODM gear wires and dynamic faceplates.', 890000, 980000, 18, 88, 5, 0, 1),
+  (17, 2, 'shf-articulated', 'Fushiguro Megumi — SH Figuarts 1/12', 'megumi-jujutsu-kaisen-shf', 'BAN-MEGUMI-SHF', 'Jujutsu Kaisen', 'Bandai Spirits', '1/12', 'action_figure', '["jujutsu kaisen","megumi","shf","figuarts","action figure","1/12"]', 'Articulated Megumi figure with Ten Shadows hand signs and domain effect base.', 840000, NULL, 13, 76, 5, 0, 1),
+  (18, 2, 'shf-articulated', 'Vegeta — Super Saiyan Blue SH Figuarts', 'vegeta-ssb-shf', 'BAN-VEGETA-SHF', 'Dragon Ball Super', 'Bandai Spirits', '1/12', 'action_figure', '["dragon ball","vegeta","saiyan","shf","figuarts","action figure"]', 'Super Saiyan Blue Vegeta with Galick Gun translucent energy burst and armored joints.', 820000, 950000, 15, 102, 5, 0, 1),
+  (19, 3, 'chibi-nendoroid', 'Hatsune Miku — Symphony Collector Nendoroid', 'hatsune-miku-symphony-nendoroid', 'GSC-MIKU-NENDO', 'Vocaloid', 'Good Smile Company', 'Non-scale (Nendoroid)', 'miniature_toy', '["miku","hatsune miku","vocaloid","nendoroid","chibi","music"]', 'Symphony edition Nendoroid Miku with violin, gramophone stand, and twin-tail articulation.', 690000, 790000, 22, 134, 5, 0, 1),
+  (20, 3, 'chibi-nendoroid', 'Nezuko Kamado — Demon Box Nendoroid', 'nezuko-kamado-nendoroid', 'GSC-NEZUKO-NENDO', 'Demon Slayer', 'Good Smile Company', 'Non-scale (Nendoroid)', 'miniature_toy', '["demon slayer","nezuko","kamado","nendoroid","chibi","good smile"]', 'Cute collectible Nezuko Nendoroid complete with wooden carrying box and interchangeable faces.', 670000, NULL, 19, 115, 5, 0, 1),
+  (21, 4, 'mecha-diecast', 'Gundam Barbatos Lupus Rex — Metal Robot Spirits', 'gundam-barbatos-metal-robot', 'BAN-BARBATOS-MRS', 'Mobile Suit Gundam IBO', 'Bandai Tamashii Nations', '1/144', 'diecast', '["gundam","barbatos","mecha","diecast","metal","robot","alloy"]', 'Diecast alloy Gundam frame with ultra-large mace, tail blade wire, and metallic weathering.', 2190000, 2450000, 7, 68, 5, 0, 1),
+  (22, 4, 'mecha-diecast', 'EVA-01 Test Type — Metal Build Diecast', 'eva-01-metal-build-diecast', 'BAN-EVA01-MB', 'Neon Genesis Evangelion', 'Bandai Tamashii Nations', 'Non-scale', 'diecast', '["evangelion","eva-01","mecha","diecast","metal build","robot"]', 'Precision diecast Evangelion Unit-01 with Spear of Longinus, Pallet Rifle, and steel cage stand.', 2890000, 3200000, 5, 79, 5, 0, 1),
+  (23, 4, 'vehicle-diecast', '1/64 Midnight JDM Collector Garage Diecast Set', 'jdm-garage-diecast-1-64', 'SVS-DIE-JDM64', 'ScaleVerse Auto', 'MiniGT x ScaleVerse', '1/64', 'diecast', '["diecast","car","jdm","1/64","metal","garage","vehicle"]', 'Alloy coupe scale model paired with illuminated 1/64 pit bay lift and tool rack.', 540000, 620000, 24, 93, 5, 0, 1),
+  (24, 5, 'urban-diorama', 'Shibuya Neon Alley — 1/12 Street Display Diorama', 'shibuya-neon-alley-diorama', 'SVS-DIO-SHIBUYA', 'ScaleVerse Environments', 'ScaleVerse Studio', '1/12', 'diorama', '["diorama","shibuya","neon","led","urban","miniature","1/12"]', 'Modular Japanese street corner diorama with dual-zone neon LED signboards and rain-slick asphalt.', 790000, 920000, 11, 84, 5, 0, 1),
+  (25, 5, 'shrine-diorama', 'Rainy Hidden Village Rooftop — 1/7 Diorama Base', 'rainy-village-rooftop-diorama', 'SVS-DIO-RAIN', 'ScaleVerse Environments', 'ScaleVerse Studio', '1/7', 'diorama', '["diorama","akatsuki","naruto","rain","miniature","1/7","base"]', 'Steel pipe and weathered tower rooftop scene crafted for Akatsuki and shinobi 1/7 statues.', 740000, NULL, 9, 61, 5, 0, 1),
+  (26, 5, 'display-case', 'Obsidian Acrylic Display Case with Dual LED Bar', 'obsidian-led-acrylic-case', 'SVS-CASE-LED', 'ScaleVerse Display', 'ScaleVerse Studio', 'Universal', 'diorama', '["display","case","acrylic","led","anti dust","diorama","storage"]', 'Magnetic front-door museum acrylic box with top and base warm-white LED museum lighting.', 460000, 550000, 28, 142, 5, 0, 1),
+  (27, 6, 'resin-effect', 'Custom 3D Printed Lightning & Debris Effect Pack', 'custom-lightning-effect-pack', 'SVS-CUST-FX', 'ScaleVerse Custom Lab', 'ScaleVerse Studio', '1/7 & 1/12', 'custom_miniature', '["custom","resin","effect","lightning","miniature","3d print"]', 'Clear 8K resin crackling energy arcs and rubble pieces to upgrade action & scale displays.', 380000, NULL, 17, 72, 5, 0, 1),
+  (28, 6, 'resin-bust', 'Hand-Painted Cyberpunk Ronin 1/8 Studio Statue', 'cyberpunk-ronin-custom-statue', 'SVS-CUST-RONIN', 'ScaleVerse Custom Lab', 'ScaleVerse Studio', '1/8', 'custom_miniature', '["custom","resin","cyberpunk","ronin","samurai","1/8","miniature"]', 'Limited custom-sculpted neon samurai statue with chrome katana highlights.', 1650000, 1900000, 4, 44, 5, 0, 1),
+  (29, 7, 'lighting-kit', 'USB-C Micro Studio Spotlight Kit (Set of 3)', 'micro-studio-spotlight-kit', 'SVS-MERCH-LED3', 'ScaleVerse Accessories', 'ScaleVerse Studio', 'Universal', 'merchandise', '["led","lighting","spotlight","usb","diorama","accessory","display"]', 'Magnetic gooseneck museum spotlights with dimmer switch for detolf shelves and dioramas.', 220000, 275000, 35, 156, 5, 0, 1),
+  (30, 7, 'care-kit', 'Collector Care Kit: Anti-Static Brush & Microfiber Set', 'collector-care-brush-kit', 'SVS-MERCH-CARE', 'ScaleVerse Accessories', 'ScaleVerse Studio', 'Universal', 'merchandise', '["merchandise","brush","cleaning","care","collector","acrylic","accessory"]', 'Soft goat-hair anti-static dusting brush, blower, and lint-free cloth safe for PVC & resin paint.', 145000, NULL, 40, 178, 5, 0, 1);
+
+INSERT OR IGNORE INTO product_images (id, product_id, image_url, is_primary, sort_order) VALUES
+  (13, 13, '/images/scaleverse/figure_naruto.jpg', 1, 0),
+  (14, 14, '/images/scaleverse/figure_luffy.jpg', 1, 0),
+  (15, 15, '/images/scaleverse/figure_itachi.jpg', 1, 0),
+  (16, 16, '/images/scaleverse/hero_anime_banner.jpg', 1, 0),
+  (17, 17, '/images/scaleverse/figure_goku.jpg', 1, 0),
+  (18, 18, '/images/scaleverse/figure_goku.jpg', 1, 0),
+  (19, 19, '/images/scaleverse/community_promo.jpg', 1, 0),
+  (20, 20, '/images/scaleverse/rental_miniature.jpg', 1, 0),
+  (21, 21, '/images/scaleverse/rental_miniature.jpg', 1, 0),
+  (22, 22, '/images/scaleverse/hero_anime_banner.jpg', 1, 0),
+  (23, 23, '/images/scaleverse/rental_miniature.jpg', 1, 0),
+  (24, 24, '/images/scaleverse/diorama_package.jpg', 1, 0),
+  (25, 25, '/images/scaleverse/diorama_package.jpg', 1, 0),
+  (26, 26, '/images/scaleverse/community_promo.jpg', 1, 0),
+  (27, 27, '/images/scaleverse/community_promo.jpg', 1, 0),
+  (28, 28, '/images/scaleverse/figure_itachi.jpg', 1, 0),
+  (29, 29, '/images/scaleverse/diorama_package.jpg', 1, 0),
+  (30, 30, '/images/scaleverse/community_promo.jpg', 1, 0);

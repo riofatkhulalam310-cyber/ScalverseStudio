@@ -12,6 +12,7 @@ use App\Models\OrderItem;
 use App\Models\Package;
 use App\Models\Product;
 use App\Services\NotificationHelper;
+use App\Services\RecommendationService;
 use App\Services\ShippingCalculator;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -202,6 +203,12 @@ class OrderController extends Controller
 
             foreach ($pendingItems as $line) {
                 OrderItem::create($line + ['order_id' => $order->id]);
+                if (($line['item_type'] ?? null) === 'product' && ! empty($line['product_id'])) {
+                    app(RecommendationService::class)->track([
+                        'event_type' => 'purchase',
+                        'product_id' => $line['product_id'],
+                    ], $user);
+                }
             }
 
             $cart->update([

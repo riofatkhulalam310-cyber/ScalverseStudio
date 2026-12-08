@@ -9,6 +9,7 @@ import '../../../data/models/package_model.dart';
 import '../../../data/models/product_model.dart';
 import '../../../data/models/rental_model.dart';
 import '../../../data/repositories/product_repository.dart';
+import '../../../data/repositories/recommendation_repository.dart';
 import '../../widgets/floating_whatsapp_button.dart';
 import '../../widgets/product_card.dart';
 import '../../widgets/scaleverse_bottom_nav.dart';
@@ -29,10 +30,15 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   final _scrollController = ScrollController();
+  final _fypSearchCtrl = TextEditingController();
   final _aboutKey = GlobalKey();
   final _footerKey = GlobalKey();
 
   HomeFeedData? _homeData;
+  FypFeedResult? _fypFeed;
+  List<ProductModel> _fypProducts = [];
+  int _fypPage = 1;
+  bool _fypLoading = false;
   bool _isLoading = true;
   String? _error;
   int _heroIndex = 0;
@@ -71,13 +77,51 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    widget.services.fypVersion.addListener(_onFypVersionChanged);
     _loadData();
   }
 
   @override
   void dispose() {
+    widget.services.fypVersion.removeListener(_onFypVersionChanged);
+    _fypSearchCtrl.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  void _onFypVersionChanged() {
+    if (mounted) _loadFyp(reset: true);
+  }
+
+  Future<void> _loadFyp({bool reset = true}) async {
+    final nextPage = reset ? 1 : _fypPage + 1;
+    if (mounted) setState(() => _fypLoading = true);
+    try {
+      final res = await widget.services.recommendationRepository.getFypFeed(
+        page: nextPage,
+        limit: 8,
+      );
+      if (!mounted) return;
+      setState(() {
+        _fypFeed = res;
+        _fypPage = res.currentPage;
+        _fypProducts = reset ? res.products : [..._fypProducts, ...res.products];
+        _fypLoading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _fypLoading = false);
+    }
+  }
+
+  Future<void> _triggerFypSearch(String query) async {
+    final q = query.trim();
+    if (q.isEmpty) return;
+    _fypSearchCtrl.text = q;
+    await widget.services.recommendationRepository.trackInteraction(
+      eventType: 'search',
+      searchQuery: q,
+    );
+    await _loadFyp(reset: true);
   }
 
   Future<void> _loadData() async {
@@ -92,6 +136,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _homeData = feed;
         _isLoading = false;
       });
+      await _loadFyp(reset: true);
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -159,6 +204,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       children: [
                         _buildContainer(child: _buildHeroAndFeatures(context)),
                         _buildContainer(child: _buildBenefitsBar(context)),
+                        _buildContainer(child: _buildForYouSection(context)),
                         _buildContainer(child: _buildFeaturedAndPromoRow(context)),
                         _buildContainer(child: _buildNewAndPopularSection(context)),
                         _buildContainer(child: _buildCategoriesSection(context)),
@@ -529,6 +575,156 @@ class _HomeScreenState extends State<HomeScreen> {
                   .map((b) => _BenefitTile(icon: b.icon, title: b.title, sub: b.sub))
                   .toList(),
             ),
+    );
+  }
+
+  String _matchReasonLabel(ProductModel p) {
+    if (p.blendBucket == 'complementary') return 'Pelengkap';
+    if (p.blendBucket == 'discovery' && p.matchReason == 'global_discovery') {
+      return 'Eksplorasi';
+    }
+    return switch (p.matchReason) {
+      'recent_purchase_category' => 'Mirip Belian',
+      'recent_cart_interest' => 'Minat Cart',
+      'recent_search_match' => 'Cocok Cari',
+      'recent_view_similarity' => 'Sesuai Dilihat',
+      _ => 'Trending',
+    };
+  }
+
+  Widget _buildForYouSection(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
+    final cols = Responsive.productGridColumns(width);
+    final ratio = Responsive.productCardAspectRatio(width);
+    final intent = _fypFeed?.dominantIntent;
+    final fallbackItems = (_homeData?.popularProducts ?? []).take(8).toList();
+    final items = _fypProducts.isNotEmpty ? _fypProducts : fallbackItems;
+    final hasMore = _fypFeed != null && _fypPage < _fypFeed!.lastPage;
+
+    final subtitleText = (intent != null && !intent.isColdStart)
+        ? 'Dipersonalisasi untuk ${intent.category ?? 'Minatmu'}'
+            '${intent.lastKeywords.isNotEmpty ? ' • Kata kunci: ${intent.lastKeywords.take(3).join(', ')}' : ''}'
+        : 'Rekomendasi terlaris saat ini — cari atau klik produk untuk menyesuaikan feed FYP';
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 28),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.auto_awesome, color: AppColors.primaryAccent, size: 20),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'For You (FYP)',
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+                ),
+              ),
+              if (_fypLoading)
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.primaryAccent),
+                ),
+              const SizedBox(width: 8),
+              TextButton(
+                onPressed: () => _loadFyp(reset: true),
+                child: const Text('Segarkan'),
+              ),
+            ],
+          ),
+          Text(
+            subtitleText,
+            style: const TextStyle(color: AppColors.textSecondary, fontSize: 12.5),
+          ),
+          const SizedBox(height: 12),
+          ResponsiveRowOrColumn(
+            breakpoint: 640,
+            flexes: const [3, 2],
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _fypSearchCtrl,
+                      onSubmitted: _triggerFypSearch,
+                      decoration: const InputDecoration(
+                        hintText: 'Cari untuk personalisasi FYP (misal: gundam, diorama, naruto)...',
+                        prefixIcon: Icon(Icons.search, size: 18),
+                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  SizedBox(
+                    height: 44,
+                    child: ElevatedButton(
+                      onPressed: () => _triggerFypSearch(_fypSearchCtrl.text),
+                      style: ElevatedButton.styleFrom(minimumSize: const Size(74, 44)),
+                      child: const Text('Cari'),
+                    ),
+                  ),
+                ],
+              ),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: ['gundam', 'diorama', 'naruto', 'nendoroid']
+                    .map(
+                      (kw) => ActionChip(
+                        label: Text('#$kw', style: const TextStyle(fontSize: 11.5)),
+                        backgroundColor: AppColors.surfaceElevated,
+                        side: const BorderSide(color: AppColors.borderSubtle),
+                        onPressed: () => _triggerFypSearch(kw),
+                      ),
+                    )
+                    .toList(),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          if (items.isNotEmpty)
+            ValueListenableBuilder<Set<int>>(
+              valueListenable: widget.services.wishlistIds,
+              builder: (context, wishlistIds, _) {
+                return GridView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: cols,
+                    crossAxisSpacing: 12,
+                    mainAxisSpacing: 12,
+                    childAspectRatio: ratio,
+                  ),
+                  itemCount: items.length,
+                  itemBuilder: (context, i) {
+                    final p = items[i];
+                    return ProductCard(
+                      product: p,
+                      badgeLabel: _matchReasonLabel(p),
+                      isWishlisted: wishlistIds.contains(p.id),
+                      onTap: () => StoreNavigator.openProduct(context, widget.services, p.slug),
+                      onAddToCart: () => StoreNavigator.quickAddProduct(context, widget.services, p),
+                      onToggleWishlist: () =>
+                          StoreNavigator.toggleWishlist(context, widget.services, p.id),
+                    );
+                  },
+                );
+              },
+            ),
+          if (hasMore) ...[
+            const SizedBox(height: 14),
+            Center(
+              child: OutlinedButton.icon(
+                onPressed: _fypLoading ? null : () => _loadFyp(reset: false),
+                icon: const Icon(Icons.expand_more, size: 18),
+                label: Text(_fypLoading ? 'Memuat...' : 'Muat Lebih Banyak Rekomendasi'),
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 

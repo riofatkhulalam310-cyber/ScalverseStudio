@@ -198,6 +198,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       );
       widget.services.cartCount.value = 0;
       widget.services.refreshNotifications();
+      widget.services.notifyFypUpdated();
       if (!mounted) return;
       if (order.paymentMethod == 'qris') {
         Navigator.of(context).pushReplacement(

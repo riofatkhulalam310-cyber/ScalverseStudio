@@ -7,6 +7,7 @@ import '../../data/repositories/notification_repository.dart';
 import '../../data/repositories/order_repository.dart';
 import '../../data/repositories/package_repository.dart';
 import '../../data/repositories/product_repository.dart';
+import '../../data/repositories/recommendation_repository.dart';
 import '../../data/repositories/rental_repository.dart';
 import '../network/api_client.dart';
 
@@ -20,11 +21,13 @@ class AppServices {
   late final RentalRepository rentalRepository;
   late final AdminRepository adminRepository;
   late final NotificationRepository notificationRepository;
+  late final RecommendationRepository recommendationRepository;
 
   final ValueNotifier<UserModel?> currentUser = ValueNotifier<UserModel?>(null);
   final ValueNotifier<int> cartCount = ValueNotifier<int>(0);
   final ValueNotifier<Set<int>> wishlistIds = ValueNotifier<Set<int>>(<int>{});
   final ValueNotifier<int> unreadNotifications = ValueNotifier<int>(0);
+  final ValueNotifier<int> fypVersion = ValueNotifier<int>(0);
 
   AppServices({ApiClient? client}) : apiClient = client ?? ApiClient() {
     authRepository = AuthRepository(apiClient: apiClient);
@@ -35,6 +38,11 @@ class AppServices {
     rentalRepository = RentalRepository(apiClient: apiClient);
     adminRepository = AdminRepository(apiClient: apiClient);
     notificationRepository = NotificationRepository(apiClient);
+    recommendationRepository = RecommendationRepository(apiClient: apiClient);
+  }
+
+  void notifyFypUpdated() {
+    fypVersion.value++;
   }
 
   bool get isLoggedIn => currentUser.value != null;
@@ -46,6 +54,7 @@ class AppServices {
       cartCount.value = 0;
       wishlistIds.value = <int>{};
       unreadNotifications.value = 0;
+      notifyFypUpdated();
       return;
     }
     await Future.wait([
@@ -53,6 +62,7 @@ class AppServices {
       refreshWishlist(),
       refreshNotifications(),
     ]);
+    notifyFypUpdated();
   }
 
   Future<void> refreshCartCount() async {

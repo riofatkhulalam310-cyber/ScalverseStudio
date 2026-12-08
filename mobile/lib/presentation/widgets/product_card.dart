@@ -10,6 +10,7 @@ class ProductCard extends StatefulWidget {
   final VoidCallback? onAddToCart;
   final VoidCallback? onToggleWishlist;
   final bool isWishlisted;
+  final String? badgeLabel;
 
   const ProductCard({
     super.key,
@@ -18,6 +19,7 @@ class ProductCard extends StatefulWidget {
     this.onAddToCart,
     this.onToggleWishlist,
     this.isWishlisted = false,
+    this.badgeLabel,
   });
 
   @override
@@ -132,6 +134,33 @@ class _ProductCardState extends State<ProductCard> {
                         ),
                       ),
                     ),
+                    // Optional FYP Match Badge (bottom-left)
+                    if (widget.badgeLabel != null && widget.badgeLabel!.isNotEmpty)
+                      Positioned(
+                        bottom: 6,
+                        left: 6,
+                        right: 6,
+                        child: Align(
+                          alignment: Alignment.bottomLeft,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: AppColors.primaryAccent.withValues(alpha: 0.88),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              widget.badgeLabel!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 9,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                     // Wishlist Heart (top-right)
                     Positioned(
                       top: 6,

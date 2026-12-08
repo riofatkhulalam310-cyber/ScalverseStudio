@@ -8,6 +8,7 @@ use App\Models\CartItem;
 use App\Models\CartPackageItem;
 use App\Models\Package;
 use App\Models\Product;
+use App\Services\RecommendationService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
@@ -60,6 +61,13 @@ class CartController extends Controller
         }
 
         $cart->touch();
+
+        app(RecommendationService::class)->track([
+            'event_type' => 'cart',
+            'product_id' => $product->id,
+            'category_id' => $product->category_id,
+            'session_id' => $request->input('session_id') ?? $request->header('X-Device-Id'),
+        ], $request->user());
 
         return response()->json([
             'success' => true,

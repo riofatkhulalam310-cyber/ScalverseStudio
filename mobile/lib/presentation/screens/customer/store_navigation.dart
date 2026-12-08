@@ -37,6 +37,11 @@ class StoreNavigator {
       resolvedCat = search.substring('__cat__:'.length);
       resolvedSearch = null;
     }
+    if (resolvedSearch != null && resolvedSearch.trim().isNotEmpty) {
+      services.recommendationRepository
+          .trackInteraction(eventType: 'search', searchQuery: resolvedSearch.trim())
+          .then((_) => services.notifyFypUpdated());
+    }
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => CatalogScreen(
@@ -161,6 +166,7 @@ class StoreNavigator {
         quantity: 1,
       );
       services.cartCount.value = cart.itemCount;
+      services.notifyFypUpdated();
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(

@@ -93,8 +93,14 @@ class _CatalogScreenState extends State<CatalogScreen> {
       });
     }
     try {
+      final q = _searchController.text.trim();
+      if (reset && q.isNotEmpty) {
+        widget.services.recommendationRepository
+            .trackInteraction(eventType: 'search', searchQuery: q)
+            .then((_) => widget.services.notifyFypUpdated());
+      }
       final result = await widget.services.productRepository.getProducts(
-        search: _searchController.text.trim(),
+        search: q,
         categorySlug: _selectedCategorySlug,
         inStockOnly: _inStockOnly,
         sort: _sort,

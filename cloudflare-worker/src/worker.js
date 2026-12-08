@@ -241,6 +241,7 @@ async function hydrateProducts(env, rows) {
     return {
       id: Number(p.id),
       category_id: p.category_id != null ? Number(p.category_id) : null,
+      sub_category: p.sub_category ?? null,
       name: p.name,
       slug: p.slug,
       sku: p.sku,
@@ -248,6 +249,7 @@ async function hydrateProducts(env, rows) {
       manufacturer: p.manufacturer ?? null,
       scale: p.scale ?? null,
       product_type: p.product_type ?? 'anime_figure',
+      tags: parseTagsJson(p.tags),
       description: p.description ?? null,
       price,
       compare_at_price: compare,
@@ -723,6 +725,364 @@ async function notifyAdmins(env, type, title, message, referenceType = null, ref
   );
 }
 
+const FYP_EVENT_WEIGHTS = { purchase: 5.0, cart: 4.0, search: 3.0, view: 2.0 };
+const FYP_LAMBDA = 0.05;
+const FYP_COMPLEMENTARY_SLUGS = {
+  'scale-figures': ['miniature-diorama', 'merchandise', 'custom-miniature'],
+  'action-figures': ['miniature-diorama', 'custom-miniature', 'merchandise'],
+  nendoroid: ['miniature-diorama', 'merchandise', 'scale-figures'],
+  diecast: ['miniature-diorama', 'merchandise', 'action-figures'],
+  'miniature-diorama': ['scale-figures', 'action-figures', 'merchandise'],
+  'custom-miniature': ['miniature-diorama', 'scale-figures', 'merchandise'],
+  merchandise: ['scale-figures', 'miniature-diorama', 'nendoroid'],
+};
+
+function parseTagsJson(raw) {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw.map((x) => String(x).toLowerCase());
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map((x) => String(x).toLowerCase()) : [];
+  } catch {
+    return [];
+  }
+}
+
+function tokenizeWords(text) {
+  if (!text) return [];
+  return String(text)
+    .toLowerCase()
+    .split(/[\s,/—-]+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length >= 2);
+}
+
+function getProductTokens(p) {
+  const set = new Set();
+  for (const t of parseTagsJson(p.tags)) {
+    for (const w of tokenizeWords(t)) set.add(w);
+  }
+  for (const w of tokenizeWords([p.name, p.series, p.manufacturer, p.sub_category, p.category?.name].filter(Boolean).join(' '))) {
+    set.add(w);
+  }
+  return set;
+}
+
+async function trackInteraction(env, data, authUser = null) {
+  const eventType = String(data.event_type || '').trim();
+  if (!FYP_EVENT_WEIGHTS[eventType]) return null;
+
+  const rawUserId = data.user_id ?? null;
+  let resolvedUserId = authUser ? Number(authUser.id) : /^\d+$/.test(String(rawUserId || '')) ? Number(rawUserId) : null;
+  let sessionId = data.session_id ? String(data.session_id).trim() : null;
+  if (!sessionId && rawUserId != null && !/^\d+$/.test(String(rawUserId))) {
+    sessionId = String(rawUserId).trim();
+  }
+
+  const productId = data.product_id ? Number(data.product_id) : null;
+  let categoryId = data.category_id ? Number(data.category_id) : null;
+  let searchQuery = data.search_query ? String(data.search_query).trim() : null;
+  if (searchQuery === '') searchQuery = null;
+
+  if (productId && !categoryId) {
+    const pRow = await env.DB.prepare('SELECT category_id FROM products WHERE id = ?').bind(productId).first();
+    if (pRow) categoryId = Number(pRow.category_id);
+  }
+  if (!categoryId && searchQuery) {
+    const qLike = `%${searchQuery.toLowerCase()}%`;
+    const m = await env.DB.prepare(
+      'SELECT category_id FROM products WHERE is_active = 1 AND (LOWER(name) LIKE ? OR LOWER(series) LIKE ? OR LOWER(tags) LIKE ?) ORDER BY sales_count DESC LIMIT 1'
+    )
+      .bind(qLike, qLike, qLike)
+      .first();
+    if (m) categoryId = Number(m.category_id);
+  }
+
+  const ts = data.created_at || nowIso();
+  const ins = await env.DB.prepare(
+    'INSERT INTO user_interactions (user_id, session_id, product_id, category_id, search_query, event_type, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  )
+    .bind(resolvedUserId, sessionId, productId, categoryId, searchQuery, eventType, ts)
+    .run();
+
+  return {
+    id: ins.meta.last_row_id,
+    event_type: eventType,
+    product_id: productId,
+    category_id: categoryId,
+    search_query: searchQuery,
+  };
+}
+
+async function mergeGuestInteractions(env, sessionId, userId) {
+  const sid = String(sessionId || '').trim();
+  if (!sid || !userId) return;
+  await env.DB.prepare('UPDATE user_interactions SET user_id = ? WHERE session_id = ? AND user_id IS NULL')
+    .bind(Number(userId), sid)
+    .run();
+}
+
+function formatFypItem(prod, score, matchReason, blendBucket) {
+  return {
+    ...prod,
+    product_id: prod.id,
+    title: prod.name,
+    relevance_score: Math.round(score * 100) / 100,
+    match_reason: matchReason,
+    blend_bucket: blendBucket,
+  };
+}
+
+async function computeFypRecommendations(env, userId, sessionId, page = 1, limit = 20) {
+  page = Math.max(1, page);
+  limit = Math.max(1, Math.min(50, limit));
+
+  let interactions = [];
+  const sid = sessionId ? String(sessionId).trim() : '';
+  if (userId || sid) {
+    const clauses = [];
+    const params = [];
+    if (userId) {
+      clauses.push('ui.user_id = ?');
+      params.push(Number(userId));
+    }
+    if (sid) {
+      clauses.push('ui.session_id = ?');
+      params.push(sid);
+    }
+    const res = await env.DB.prepare(
+      `SELECT ui.*, p.category_id AS prod_cat_id, p.sub_category AS prod_sub_cat, p.tags AS prod_tags, p.price AS prod_price,
+              c.name AS cat_name, c.slug AS cat_slug, pc.name AS prod_cat_name, pc.slug AS prod_cat_slug
+       FROM user_interactions ui
+       LEFT JOIN products p ON p.id = ui.product_id
+       LEFT JOIN categories c ON c.id = ui.category_id
+       LEFT JOIN categories pc ON pc.id = p.category_id
+       WHERE (${clauses.join(' OR ')})
+       ORDER BY ui.created_at DESC, ui.id DESC
+       LIMIT 20`
+    )
+      .bind(...params)
+      .all();
+    interactions = res.results || [];
+  }
+
+  // Strictly filter out-of-stock products before scoring
+  const prodRows =
+    (
+      await env.DB.prepare(
+        `SELECT p.*, COALESCE((SELECT AVG(r.rating) FROM product_reviews r WHERE r.product_id = p.id), 4.5) AS avg_rating
+         FROM products p
+         WHERE p.is_active = 1 AND p.stock > 0`
+      ).all()
+    ).results || [];
+
+  const avgMap = new Map(prodRows.map((r) => [Number(r.id), Number(r.avg_rating ?? 4.5)]));
+  const candidates = await hydrateProducts(env, prodRows);
+
+  // Cold Start Fallback
+  if (!interactions.length) {
+    const sorted = [...candidates].sort((a, b) => {
+      const sa = a.sales_count + (a.is_featured ? 30 : 0) + (avgMap.get(a.id) ?? 4.5) * 10;
+      const sb = b.sales_count + (b.is_featured ? 30 : 0) + (avgMap.get(b.id) ?? 4.5) * 10;
+      return sb - sa;
+    });
+    const total = sorted.length;
+    const slice = sorted
+      .slice((page - 1) * limit, page * limit)
+      .map((p) => formatFypItem(p, Math.min(5.0, Math.log10(Math.max(1, p.sales_count + 1)) * 1.5), 'trending_popular', 'discovery'));
+
+    return {
+      dominant_intent: {
+        category: null,
+        category_slug: null,
+        last_keywords: [],
+        is_cold_start: true,
+        interactions_analyzed: 0,
+      },
+      meta: paginateMeta(total, page, limit),
+      data: slice,
+    };
+  }
+
+  const nowMs = Date.now();
+  const catScores = new Map();
+  const catInfo = new Map();
+  const lastKeywords = [];
+
+  for (const h of interactions) {
+    const wEvent = FYP_EVENT_WEIGHTS[h.event_type] ?? 1.0;
+    const tsMs = Date.parse(h.created_at) || nowMs;
+    const deltaHours = Math.max(0, (nowMs - tsMs) / 3600000);
+    const wTime = Math.exp(-FYP_LAMBDA * deltaHours);
+
+    const cid = h.category_id ? Number(h.category_id) : h.prod_cat_id ? Number(h.prod_cat_id) : null;
+    if (cid) {
+      catScores.set(cid, (catScores.get(cid) ?? 0) + wEvent * wTime);
+      if (!catInfo.has(cid)) {
+        const name = h.cat_name || h.prod_cat_name;
+        const slug = h.cat_slug || h.prod_cat_slug;
+        if (name && slug) catInfo.set(cid, { name, slug });
+      }
+    }
+    if (h.search_query && lastKeywords.length < 5) {
+      const q = String(h.search_query).trim().toLowerCase();
+      if (q && !lastKeywords.includes(q)) lastKeywords.push(q);
+    }
+  }
+
+  let dominantCategoryId = null;
+  let bestCatScore = -1;
+  for (const [cid, sc] of catScores.entries()) {
+    if (sc > bestCatScore) {
+      bestCatScore = sc;
+      dominantCategoryId = cid;
+    }
+  }
+  let domMeta = dominantCategoryId ? catInfo.get(dominantCategoryId) || null : null;
+  if (dominantCategoryId && !domMeta) {
+    const cr = await env.DB.prepare('SELECT name, slug FROM categories WHERE id = ?').bind(dominantCategoryId).first();
+    if (cr) domMeta = { name: cr.name, slug: cr.slug };
+  }
+
+  const scored = candidates.map((p) => {
+    const pTokens = getProductTokens(p);
+    let score = 0;
+    let bestContrib = -1;
+    let bestEvent = 'view';
+    let hasKeywordMatch = false;
+
+    for (const h of interactions) {
+      const wEvent = FYP_EVENT_WEIGHTS[h.event_type] ?? 1.0;
+      const tsMs = Date.parse(h.created_at) || nowMs;
+      const deltaHours = Math.max(0, (nowMs - tsMs) / 3600000);
+      const wTime = Math.exp(-FYP_LAMBDA * deltaHours);
+
+      let sim = 0;
+      const hCatId = h.category_id ? Number(h.category_id) : h.prod_cat_id ? Number(h.prod_cat_id) : null;
+
+      if (h.prod_sub_cat && p.sub_category && h.prod_sub_cat === p.sub_category) {
+        sim += 3.0;
+      }
+      if (hCatId && Number(p.category_id) === hCatId) {
+        sim += 2.0;
+      }
+
+      const hTokens = new Set();
+      for (const w of tokenizeWords(h.search_query)) hTokens.add(w);
+      for (const t of parseTagsJson(h.prod_tags)) {
+        for (const w of tokenizeWords(t)) hTokens.add(w);
+      }
+      if (hTokens.size > 0) {
+        let overlap = 0;
+        for (const w of hTokens) {
+          if (pTokens.has(w)) overlap++;
+        }
+        if (overlap > 0) {
+          sim += 1.5 * overlap;
+          if (h.event_type === 'search') hasKeywordMatch = true;
+        }
+      }
+
+      if (h.prod_price != null && Number(h.prod_price) > 0) {
+        const hp = Number(h.prod_price);
+        if (Math.abs(p.price - hp) <= 0.3 * hp) sim += 1.0;
+      }
+
+      const contrib = wEvent * wTime * sim;
+      score += contrib;
+      if (contrib > bestContrib && sim > 0) {
+        bestContrib = contrib;
+        bestEvent = h.event_type;
+      }
+    }
+
+    const avgR = avgMap.get(p.id) ?? 4.5;
+    score += Math.min(1.5, Math.log10(Math.max(1, p.sales_count + 1)) * 0.45 + (avgR / 5.0) * 0.45);
+
+    const reasonMap = {
+      purchase: 'recent_purchase_category',
+      cart: 'recent_cart_interest',
+      search: 'recent_search_match',
+      view: 'recent_view_similarity',
+    };
+    return {
+      product: p,
+      score: Math.round(score * 100) / 100,
+      matchReason: reasonMap[bestEvent] || 'recent_view_similarity',
+      hasKeywordMatch,
+    };
+  });
+
+  const domSlug = domMeta?.slug ?? null;
+  const compSlugs = FYP_COMPLEMENTARY_SLUGS[domSlug] || ['miniature-diorama', 'merchandise'];
+
+  const dominantPool = scored
+    .filter((e) => (dominantCategoryId && Number(e.product.category_id) === dominantCategoryId) || e.hasKeywordMatch)
+    .sort((a, b) => b.score - a.score);
+  const dominantIds = new Set(dominantPool.map((e) => e.product.id));
+
+  const complementaryPool = scored
+    .filter((e) => !dominantIds.has(e.product.id) && compSlugs.includes(e.product.category?.slug))
+    .sort((a, b) => b.score - a.score);
+  const usedIds = new Set([...dominantIds, ...complementaryPool.map((e) => e.product.id)]);
+
+  const discoveryPool = scored
+    .filter((e) => !usedIds.has(e.product.id))
+    .sort((a, b) => b.product.sales_count * 100 + b.score - (a.product.sales_count * 100 + a.score));
+
+  const blended = [];
+  let di = 0;
+  let ci = 0;
+  let xi = 0;
+  const dTarget = Math.max(1, Math.round(limit * 0.7));
+  const cTarget = Math.max(1, Math.round(limit * 0.2));
+  const xTarget = Math.max(1, limit - dTarget - cTarget);
+
+  while (di < dominantPool.length || ci < complementaryPool.length || xi < discoveryPool.length) {
+    const win = [];
+    for (let k = 0; k < dTarget && di < dominantPool.length; k++) {
+      const e = dominantPool[di++];
+      win.push(formatFypItem(e.product, e.score, e.matchReason, 'dominant'));
+    }
+    for (let k = 0; k < cTarget && ci < complementaryPool.length; k++) {
+      const e = complementaryPool[ci++];
+      win.push(formatFypItem(e.product, e.score, 'complementary_cross_sell', 'complementary'));
+    }
+    for (let k = 0; k < xTarget && xi < discoveryPool.length; k++) {
+      const e = discoveryPool[xi++];
+      win.push(formatFypItem(e.product, e.score, 'global_discovery', 'discovery'));
+    }
+    while (win.length < limit) {
+      if (di < dominantPool.length) {
+        const e = dominantPool[di++];
+        win.push(formatFypItem(e.product, e.score, e.matchReason, 'dominant'));
+      } else if (ci < complementaryPool.length) {
+        const e = complementaryPool[ci++];
+        win.push(formatFypItem(e.product, e.score, 'complementary_cross_sell', 'complementary'));
+      } else if (xi < discoveryPool.length) {
+        const e = discoveryPool[xi++];
+        win.push(formatFypItem(e.product, e.score, 'global_discovery', 'discovery'));
+      } else {
+        break;
+      }
+    }
+    if (!win.length) break;
+    blended.push(...win);
+  }
+
+  return {
+    dominant_intent: {
+      category: domMeta?.name ?? null,
+      category_slug: domSlug,
+      last_keywords: lastKeywords,
+      is_cold_start: false,
+      interactions_analyzed: interactions.length,
+    },
+    meta: paginateMeta(blended.length, page, limit),
+    data: blended.slice((page - 1) * limit, page * limit),
+  };
+}
+
 function calcDaysInclusive(startStr, endStr) {
   const s = new Date(`${startStr}T00:00:00Z`);
   const e = new Date(`${endStr}T00:00:00Z`);
@@ -781,6 +1141,40 @@ async function handleApi(request, env, url) {
         max_discount_amount: c.max_discount_amount != null ? Number(c.max_discount_amount) : null,
       }));
     return ok(active);
+  }
+
+  // Personalized Recommendation Engine (FYP / For You Feed)
+  if (method === 'POST' && path === '/interactions') {
+    const body = await readBody(request);
+    if (!FYP_EVENT_WEIGHTS[String(body.event_type || '').trim()]) {
+      return err('event_type must be one of search, view, cart, purchase.', 422);
+    }
+    const authUser = await authenticate(request, env);
+    if (!body.session_id && request.headers.get('X-Device-Id')) {
+      body.session_id = request.headers.get('X-Device-Id');
+    }
+    const created = await trackInteraction(env, body, authUser);
+    return ok(created, 'Interaction recorded.', 201);
+  }
+
+  if (method === 'GET' && path === '/recommendations/fyp') {
+    const authUser = await authenticate(request, env);
+    const rawUserId = qs.get('user_id');
+    const userId = authUser ? Number(authUser.id) : /^\d+$/.test(String(rawUserId || '')) ? Number(rawUserId) : null;
+    let sessionId = qs.get('session_id') || request.headers.get('X-Device-Id') || null;
+    if (!sessionId && rawUserId != null && !/^\d+$/.test(String(rawUserId))) {
+      sessionId = String(rawUserId);
+    }
+    const page = Math.max(1, parseInt(qs.get('page') || '1', 10));
+    const limit = Math.max(1, Math.min(50, parseInt(qs.get('limit') || '20', 10)));
+    const result = await computeFypRecommendations(env, userId, sessionId, page, limit);
+    return json({
+      success: true,
+      status: 'success',
+      dominant_intent: result.dominant_intent,
+      meta: result.meta,
+      data: result.data,
+    });
   }
 
   // 2. Public Catalog
@@ -1062,6 +1456,8 @@ async function handleApi(request, env, url) {
       .bind(ins.meta.last_row_id)
       .first();
     const token = await issueToken(env, user.id, body.device_name || 'scaleverse-flutter');
+    const guestSid = body.session_id || body.device_id || request.headers.get('X-Device-Id');
+    if (guestSid) await mergeGuestInteractions(env, guestSid, user.id);
     return ok({ user: formatUser(user), token }, 'Registration successful.', 201);
   }
 
@@ -1083,6 +1479,8 @@ async function handleApi(request, env, url) {
       return err('Access denied. Admin account required.', 403);
     }
     const token = await issueToken(env, user.id, body.device_name || 'scaleverse-flutter');
+    const guestSid = body.session_id || body.device_id || request.headers.get('X-Device-Id');
+    if (guestSid) await mergeGuestInteractions(env, guestSid, user.id);
     if (isAdminUser(user)) {
       await logActivity(env, user.id, 'admin_login', 'User', user.id, `${user.name} signed in.`, null, null, request);
     }
@@ -1141,6 +1539,12 @@ async function handleApi(request, env, url) {
         .run();
     }
     await env.DB.prepare('UPDATE carts SET updated_at = ? WHERE id = ?').bind(ts, cart.id).run();
+    await trackInteraction(env, {
+      event_type: 'cart',
+      product_id: productId,
+      category_id: prod.category_id,
+      session_id: body.session_id || request.headers.get('X-Device-Id'),
+    }, user);
     return ok(await buildCartPayload(env, user.id), 'Added to cart.', 201);
   }
   if (method === 'PATCH' && (match = path.match(/^\/cart\/items\/(\d+)$/))) {
@@ -1394,6 +1798,12 @@ async function handleApi(request, env, url) {
       );
     }
     await env.DB.batch(postBatch);
+
+    for (const line of pendingLines) {
+      if (line.item_type === 'product' && line.product_id) {
+        await trackInteraction(env, { event_type: 'purchase', product_id: line.product_id }, user);
+      }
+    }
 
     await notifyAdmins(
       env,

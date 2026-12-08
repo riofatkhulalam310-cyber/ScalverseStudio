@@ -50,6 +50,7 @@ class ProductImageModel {
 class ProductModel {
   final int id;
   final int? categoryId;
+  final String? subCategory;
   final String name;
   final String slug;
   final String sku;
@@ -57,6 +58,7 @@ class ProductModel {
   final String? manufacturer;
   final String? scale;
   final String productType;
+  final List<String> tags;
   final String? description;
   final double price;
   final double? compareAtPrice;
@@ -70,10 +72,14 @@ class ProductModel {
   final String? primaryImageUrl;
   final List<ProductImageModel> images;
   final CategoryModel? category;
+  final double? relevanceScore;
+  final String? matchReason;
+  final String? blendBucket;
 
   const ProductModel({
     required this.id,
     this.categoryId,
+    this.subCategory,
     required this.name,
     required this.slug,
     required this.sku,
@@ -81,6 +87,7 @@ class ProductModel {
     this.manufacturer,
     this.scale,
     this.productType = 'anime_figure',
+    this.tags = const [],
     this.description,
     required this.price,
     this.compareAtPrice,
@@ -94,19 +101,29 @@ class ProductModel {
     this.primaryImageUrl,
     required this.images,
     this.category,
+    this.relevanceScore,
+    this.matchReason,
+    this.blendBucket,
   });
 
   factory ProductModel.fromJson(Map<String, dynamic> json) {
+    final rawTags = json['tags'];
+    final parsedTags = rawTags is List
+        ? rawTags.map((e) => e.toString()).toList()
+        : const <String>[];
+
     return ProductModel(
       id: json['id'] as int,
       categoryId: json['category_id'] as int?,
-      name: json['name'] as String,
+      subCategory: json['sub_category'] as String?,
+      name: (json['name'] ?? json['title']) as String,
       slug: json['slug'] as String,
       sku: json['sku'] as String? ?? '',
       series: json['series'] as String?,
       manufacturer: json['manufacturer'] as String?,
       scale: json['scale'] as String?,
       productType: json['product_type'] as String? ?? 'anime_figure',
+      tags: parsedTags,
       description: json['description'] as String?,
       price: (json['price'] as num).toDouble(),
       compareAtPrice: (json['compare_at_price'] as num?)?.toDouble(),
@@ -125,6 +142,9 @@ class ProductModel {
       category: json['category'] != null
           ? CategoryModel.fromJson(json['category'] as Map<String, dynamic>)
           : null,
+      relevanceScore: (json['relevance_score'] as num?)?.toDouble(),
+      matchReason: json['match_reason'] as String?,
+      blendBucket: json['blend_bucket'] as String?,
     );
   }
 

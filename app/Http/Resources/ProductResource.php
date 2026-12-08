@@ -23,6 +23,7 @@ class ProductResource extends JsonResource
         return [
             'id' => $this->id,
             'category_id' => $this->category_id,
+            'sub_category' => $this->sub_category,
             'name' => $this->name,
             'slug' => $this->slug,
             'sku' => $this->sku,
@@ -30,6 +31,7 @@ class ProductResource extends JsonResource
             'manufacturer' => $this->manufacturer,
             'scale' => $this->scale,
             'product_type' => $this->product_type ?? 'anime_figure',
+            'tags' => $this->tags ?? [],
             'description' => $this->description,
             'price' => $price,
             'compare_at_price' => $compareAt,

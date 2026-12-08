@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS categories (
 CREATE TABLE IF NOT EXISTS products (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   category_id INTEGER NOT NULL,
+  sub_category TEXT,
   name TEXT NOT NULL,
   slug TEXT NOT NULL UNIQUE,
   sku TEXT NOT NULL UNIQUE,
@@ -51,6 +52,7 @@ CREATE TABLE IF NOT EXISTS products (
   manufacturer TEXT,
   scale TEXT,
   product_type TEXT NOT NULL DEFAULT 'anime_figure',
+  tags TEXT,
   description TEXT,
   price REAL NOT NULL,
   compare_at_price REAL,
@@ -304,3 +306,20 @@ CREATE TABLE IF NOT EXISTS app_notifications (
   updated_at TEXT DEFAULT (datetime('now')),
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS user_interactions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER,
+  session_id TEXT,
+  product_id INTEGER,
+  category_id INTEGER,
+  search_query TEXT,
+  event_type TEXT NOT NULL,
+  created_at TEXT DEFAULT (datetime('now')),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL,
+  FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE SET NULL,
+  FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ui_user_created ON user_interactions(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ui_session_created ON user_interactions(session_id, created_at DESC);

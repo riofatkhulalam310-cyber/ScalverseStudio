@@ -9,6 +9,7 @@ use App\Http\Resources\UserResource;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\ActivityLogger;
+use App\Services\RecommendationService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
@@ -32,6 +33,11 @@ class AuthController extends Controller
 
         $tokenName = $request->input('device_name', 'scaleverse-mobile');
         $token = $user->createToken($tokenName)->plainTextToken;
+
+        $guestSession = $request->input('session_id') ?? $request->input('device_id') ?? $request->header('X-Device-Id');
+        if ($guestSession) {
+            app(RecommendationService::class)->mergeGuestInteractions((string) $guestSession, $user->id);
+        }
 
         return response()->json([
             'success' => true,
@@ -113,6 +119,11 @@ class AuthController extends Controller
 
         $tokenName = $request->input('device_name', $adminOnly ? 'scaleverse-admin' : 'scaleverse-mobile');
         $token = $user->createToken($tokenName)->plainTextToken;
+
+        $guestSession = $request->input('session_id') ?? $request->input('device_id') ?? $request->header('X-Device-Id');
+        if ($guestSession) {
+            app(RecommendationService::class)->mergeGuestInteractions((string) $guestSession, $user->id);
+        }
 
         if ($user->isAdmin()) {
             ActivityLogger::log(

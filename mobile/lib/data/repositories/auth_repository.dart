@@ -12,6 +12,7 @@ class AuthSession {
 class AuthRepository {
   static const _tokenKey = 'scaleverse_sanctum_token';
   static const _onboardingKey = 'scaleverse_onboarding_seen';
+  static const _guestSessionKey = 'scaleverse_guest_session_id';
 
   final ApiClient apiClient;
 
@@ -53,6 +54,8 @@ class AuthRepository {
     required String password,
     required String passwordConfirmation,
   }) async {
+    final prefs = await SharedPreferences.getInstance();
+    final guestSid = prefs.getString(_guestSessionKey);
     final response = await apiClient.post('/auth/register', body: {
       'name': name,
       'email': email,
@@ -60,6 +63,7 @@ class AuthRepository {
       'password': password,
       'password_confirmation': passwordConfirmation,
       'device_name': 'scaleverse-flutter',
+      if (guestSid != null && guestSid.isNotEmpty) 'session_id': guestSid,
     });
 
     final data = response['data'] as Map<String, dynamic>;
@@ -74,11 +78,14 @@ class AuthRepository {
     required String password,
     bool asAdmin = false,
   }) async {
+    final prefs = await SharedPreferences.getInstance();
+    final guestSid = prefs.getString(_guestSessionKey);
     final endpoint = asAdmin ? '/auth/admin/login' : '/auth/login';
     final response = await apiClient.post(endpoint, body: {
       'email': email,
       'password': password,
       'device_name': asAdmin ? 'scaleverse-admin-app' : 'scaleverse-flutter',
+      if (guestSid != null && guestSid.isNotEmpty) 'session_id': guestSid,
     });
 
     final data = response['data'] as Map<String, dynamic>;

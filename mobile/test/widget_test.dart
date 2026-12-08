@@ -6,6 +6,7 @@ import 'package:scaleverse_studio/core/theme/app_theme.dart';
 import 'package:scaleverse_studio/data/models/order_model.dart';
 import 'package:scaleverse_studio/data/models/product_model.dart';
 import 'package:scaleverse_studio/data/repositories/admin_repository.dart';
+import 'package:scaleverse_studio/data/repositories/recommendation_repository.dart';
 import 'package:scaleverse_studio/presentation/screens/admin/admin_order_management_screen.dart';
 import 'package:scaleverse_studio/presentation/screens/auth/login_screen.dart';
 import 'package:scaleverse_studio/presentation/screens/customer/home_screen.dart';
@@ -264,5 +265,45 @@ void main() {
       expect(find.text('Terima / Accept'), findsOneWidget);
       expect(find.text('Tolak'), findsOneWidget);
     }
+  });
+
+  test('ProductModel and DominantIntentModel parse FYP recommendation fields', () {
+    final prod = ProductModel.fromJson({
+      'id': 21,
+      'category_id': 4,
+      'sub_category': 'mecha-diecast',
+      'title': 'Gundam Barbatos Lupus Rex — Metal Robot Spirits',
+      'slug': 'gundam-barbatos-metal-robot',
+      'sku': 'BAN-BARBATOS-MRS',
+      'tags': ['gundam', 'diecast', 'mecha'],
+      'price': 2190000,
+      'stock': 7,
+      'sales_count': 68,
+      'is_featured': false,
+      'is_low_stock': false,
+      'relevance_score': 14.25,
+      'match_reason': 'recent_purchase_category',
+      'blend_bucket': 'dominant',
+      'images': [],
+    });
+
+    expect(prod.subCategory, 'mecha-diecast');
+    expect(prod.tags, ['gundam', 'diecast', 'mecha']);
+    expect(prod.relevanceScore, 14.25);
+    expect(prod.matchReason, 'recent_purchase_category');
+    expect(prod.blendBucket, 'dominant');
+
+    final intent = DominantIntentModel.fromJson({
+      'category': 'Diecast',
+      'category_slug': 'diecast',
+      'last_keywords': ['gundam barbatos'],
+      'is_cold_start': false,
+      'interactions_analyzed': 3,
+    });
+    expect(intent.category, 'Diecast');
+    expect(intent.categorySlug, 'diecast');
+    expect(intent.lastKeywords, ['gundam barbatos']);
+    expect(intent.isColdStart, false);
+    expect(intent.interactionsAnalyzed, 3);
   });
 }

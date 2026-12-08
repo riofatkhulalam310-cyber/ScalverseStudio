@@ -56,6 +56,13 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
         _reviews = reviews;
         _isLoading = false;
       });
+      widget.services.recommendationRepository
+          .trackInteraction(
+            eventType: 'view',
+            productId: product.id,
+            categoryId: product.categoryId,
+          )
+          .then((_) => widget.services.notifyFypUpdated());
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -77,6 +84,7 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
         quantity: _quantity,
       );
       widget.services.cartCount.value = cart.itemCount;
+      widget.services.notifyFypUpdated();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
