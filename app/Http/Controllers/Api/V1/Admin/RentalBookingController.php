@@ -7,6 +7,7 @@ use App\Http\Resources\RentalBookingResource;
 use App\Models\RentalBooking;
 use App\Models\RentalItem;
 use App\Services\ActivityLogger;
+use App\Services\NotificationHelper;
 use App\Services\RentalAvailabilityService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -121,6 +122,28 @@ class RentalBookingController extends Controller
                 ['status' => $newStatus, 'payment_status' => $newPaymentStatus],
                 $request,
             );
+
+            if ($rentalBooking->user_id) {
+                if ($newPaymentStatus === 'paid' && $oldPayment !== 'paid') {
+                    NotificationHelper::notifyUser(
+                        $rentalBooking->user_id,
+                        'rental_approved',
+                        "Pembayaran Rental Diterima ({$rentalBooking->booking_number})",
+                        "Booking rental Anda telah dikonfirmasi admin ({$newStatus}).",
+                        'RentalBooking',
+                        $rentalBooking->id,
+                    );
+                } elseif ($newStatus === RentalBooking::STATUS_CANCELLED && $oldStatus !== RentalBooking::STATUS_CANCELLED) {
+                    NotificationHelper::notifyUser(
+                        $rentalBooking->user_id,
+                        'rental_cancelled',
+                        "Booking Rental Dibatalkan ({$rentalBooking->booking_number})",
+                        'Booking rental Anda dibatalkan oleh admin.',
+                        'RentalBooking',
+                        $rentalBooking->id,
+                    );
+                }
+            }
         });
 
         return response()->json([

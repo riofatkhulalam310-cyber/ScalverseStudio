@@ -7,6 +7,7 @@ use App\Http\Resources\OrderResource;
 use App\Http\Resources\RentalBookingResource;
 use App\Models\Order;
 use App\Models\RentalBooking;
+use App\Services\NotificationHelper;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
@@ -46,13 +47,24 @@ class PaymentController extends Controller
 
         $validated = $request->validate([
             'payment_reference' => ['nullable', 'string', 'max:120'],
+            'payment_proof_image' => ['nullable', 'string', 'max:600000', 'starts_with:data:image/'],
         ]);
 
         $order->update([
             'payment_status' => 'awaiting_verification',
             'payment_reference' => $validated['payment_reference'] ?? $order->payment_reference,
+            'payment_proof_image' => $validated['payment_proof_image'] ?? $order->payment_proof_image,
             'payment_confirmed_at' => now(),
         ]);
+
+        NotificationHelper::notifyAdmins(
+            'qris_confirmation',
+            "Konfirmasi QRIS {$order->order_number}",
+            "{$order->customer_name} mengirim konfirmasi pembayaran QRIS"
+                .(! empty($validated['payment_proof_image']) ? ' beserta foto bukti transfer.' : '.'),
+            'Order',
+            $order->id,
+        );
 
         return response()->json([
             'success' => true,
@@ -81,13 +93,23 @@ class PaymentController extends Controller
 
         $validated = $request->validate([
             'payment_reference' => ['nullable', 'string', 'max:120'],
+            'payment_proof_image' => ['nullable', 'string', 'max:600000', 'starts_with:data:image/'],
         ]);
 
         $rentalBooking->update([
             'payment_status' => 'awaiting_verification',
             'payment_reference' => $validated['payment_reference'] ?? $rentalBooking->payment_reference,
+            'payment_proof_image' => $validated['payment_proof_image'] ?? $rentalBooking->payment_proof_image,
             'payment_confirmed_at' => now(),
         ]);
+
+        NotificationHelper::notifyAdmins(
+            'rental_qris_confirmation',
+            "Konfirmasi QRIS Rental {$rentalBooking->booking_number}",
+            "{$rentalBooking->customer_name} mengirim konfirmasi pembayaran rental.",
+            'RentalBooking',
+            $rentalBooking->id,
+        );
 
         return response()->json([
             'success' => true,

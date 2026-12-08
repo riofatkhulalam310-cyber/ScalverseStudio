@@ -14,6 +14,7 @@ import '../rental/rental_catalog_screen.dart';
 import '../rental/rental_detail_screen.dart';
 import 'cart_screen.dart';
 import 'home_screen.dart';
+import 'notifications_screen.dart';
 import 'order_history_screen.dart';
 
 class StoreNavigator {
@@ -106,6 +107,20 @@ class StoreNavigator {
     if (!context.mounted) return;
     Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => OrderHistoryScreen(services: services)),
+    );
+  }
+
+  static Future<void> openNotifications(BuildContext context, AppServices services) async {
+    if (!await ensureAuthenticated(context, services)) return;
+    if (!context.mounted) return;
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => NotificationsScreen(
+          services: services,
+          onNavigateOrders: () => openOrders(context, services),
+          onNavigateRentals: () => openMyRentals(context, services),
+        ),
+      ),
     );
   }
 

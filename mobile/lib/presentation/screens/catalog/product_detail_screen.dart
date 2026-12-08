@@ -6,6 +6,7 @@ import '../../../core/services/app_services.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/formatters.dart';
 import '../../../data/models/product_model.dart';
+import '../../../data/repositories/product_repository.dart';
 import '../../widgets/studio_artwork_box.dart';
 import '../customer/store_navigation.dart';
 
@@ -25,6 +26,7 @@ class ProductDetailScreen extends StatefulWidget {
 
 class _ProductDetailScreenState extends State<ProductDetailScreen> {
   ProductModel? _product;
+  ProductReviewsSummary? _reviews;
   bool _isLoading = true;
   bool _isAdding = false;
   String? _error;
@@ -44,9 +46,14 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
     });
     try {
       final product = await widget.services.productRepository.getProduct(widget.slug);
+      ProductReviewsSummary? reviews;
+      try {
+        reviews = await widget.services.productRepository.getReviews(widget.slug);
+      } catch (_) {}
       if (!mounted) return;
       setState(() {
         _product = product;
+        _reviews = reviews;
         _isLoading = false;
       });
     } catch (e) {
@@ -328,6 +335,21 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
           ),
         ),
+        if (_reviews != null) ...[
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              const Icon(Icons.star_rounded, color: AppColors.warning, size: 20),
+              const SizedBox(width: 4),
+              Text(
+                _reviews!.totalReviews > 0
+                    ? '${_reviews!.averageRating} (${_reviews!.totalReviews} ulasan kolektor)'
+                    : 'Belum ada ulasan kolektor',
+                style: const TextStyle(color: AppColors.textSecondary, fontSize: 13, fontWeight: FontWeight.w600),
+              ),
+            ],
+          ),
+        ],
       ],
     );
 
@@ -355,20 +377,235 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 1180),
-            child: isWide
-                ? Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                isWide
+                    ? Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(flex: 5, child: gallery),
+                          const SizedBox(width: 36),
+                          Expanded(flex: 6, child: details),
+                        ],
+                      )
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [gallery, const SizedBox(height: 24), details],
+                      ),
+                const SizedBox(height: 32),
+                _buildReviewsSection(product),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openWriteReviewDialog(ProductModel product) async {
+    if (!await StoreNavigator.ensureAuthenticated(context, widget.services)) return;
+    if (!mounted) return;
+    var selectedRating = 5;
+    final commentCtrl = TextEditingController();
+    var submitting = false;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialog) => AlertDialog(
+          backgroundColor: AppColors.surface,
+          title: const Text('Tulis Ulasan Produk', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Rating Anda:', style: TextStyle(fontSize: 13, color: AppColors.textSecondary)),
+                const SizedBox(height: 6),
+                Row(
+                  children: List.generate(5, (i) {
+                    final star = i + 1;
+                    return IconButton(
+                      onPressed: () => setDialog(() => selectedRating = star),
+                      icon: Icon(
+                        star <= selectedRating ? Icons.star_rounded : Icons.star_border_rounded,
+                        color: AppColors.warning,
+                        size: 30,
+                      ),
+                    );
+                  }),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: commentCtrl,
+                  maxLines: 3,
+                  decoration: const InputDecoration(
+                    labelText: 'Pengalaman Koleksi Anda (opsional)',
+                    hintText: 'Contoh: Detail cat sangat rapi, packing super aman!',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
+            ElevatedButton(
+              onPressed: submitting
+                  ? null
+                  : () async {
+                      setDialog(() => submitting = true);
+                      try {
+                        await widget.services.productRepository.submitReview(
+                          product.id,
+                          rating: selectedRating,
+                          comment: commentCtrl.text,
+                        );
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        final updated = await widget.services.productRepository.getReviews(widget.slug);
+                        if (!mounted) return;
+                        setState(() => _reviews = updated);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Terima kasih! Ulasan Anda berhasil ditambahkan.')),
+                        );
+                      } catch (e) {
+                        setDialog(() => submitting = false);
+                        if (ctx.mounted) {
+                          ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: Text(e.toString())));
+                        }
+                      }
+                    },
+              style: ElevatedButton.styleFrom(minimumSize: const Size(110, 40)),
+              child: Text(submitting ? 'Mengirim...' : 'Kirim Ulasan'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildReviewsSection(ProductModel product) {
+    final summary = _reviews;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.reviews_outlined, color: AppColors.primaryAccent, size: 20),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Ulasan & Rating Kolektor',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                  ),
+                ),
+                OutlinedButton.icon(
+                  onPressed: () => _openWriteReviewDialog(product),
+                  icon: const Icon(Icons.rate_review_outlined, size: 16),
+                  label: const Text('Tulis Ulasan'),
+                ),
+              ],
+            ),
+            const Divider(height: 22, color: AppColors.borderSubtle),
+            if (summary == null || summary.reviews.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 12),
+                child: Text(
+                  'Belum ada ulasan untuk produk ini. Jadilah kolektor pertama yang memberi rating!',
+                  style: TextStyle(color: AppColors.textSecondary, fontSize: 13),
+                ),
+              )
+            else ...[
+              Row(
+                children: [
+                  Text(
+                    summary.averageRating.toStringAsFixed(1),
+                    style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w900, color: AppColors.warning),
+                  ),
+                  const SizedBox(width: 10),
+                  Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(flex: 5, child: gallery),
-                      const SizedBox(width: 36),
-                      Expanded(flex: 6, child: details),
+                      Row(
+                        children: List.generate(
+                          5,
+                          (i) => Icon(
+                            i < summary.averageRating.round() ? Icons.star_rounded : Icons.star_border_rounded,
+                            color: AppColors.warning,
+                            size: 18,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        'Berdasarkan ${summary.totalReviews} ulasan',
+                        style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
+                      ),
                     ],
-                  )
-                : Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [gallery, const SizedBox(height: 24), details],
                   ),
-          ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              ...summary.reviews.map(
+                (r) => Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: AppColors.surfaceElevated,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: AppColors.borderSubtle),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text(r.reviewerName, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                          if (r.isVerifiedPurchase) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: AppColors.success.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: const Text(
+                                'Verified Buyer',
+                                style: TextStyle(color: AppColors.success, fontSize: 10, fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                          ],
+                          const Spacer(),
+                          Text(
+                            formatDateShort(r.createdAt),
+                            style: const TextStyle(color: AppColors.textSecondary, fontSize: 11),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Row(
+                        children: List.generate(
+                          5,
+                          (i) => Icon(
+                            i < r.rating ? Icons.star_rounded : Icons.star_border_rounded,
+                            color: AppColors.warning,
+                            size: 15,
+                          ),
+                        ),
+                      ),
+                      if (r.comment != null && r.comment!.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Text(r.comment!, style: const TextStyle(fontSize: 13, height: 1.4)),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ],
         ),
       ),
     );

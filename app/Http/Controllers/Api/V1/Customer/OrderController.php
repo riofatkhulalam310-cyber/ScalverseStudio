@@ -6,10 +6,13 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\Customer\CheckoutRequest;
 use App\Http\Resources\OrderResource;
 use App\Models\Cart;
+use App\Models\Coupon;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Package;
 use App\Models\Product;
+use App\Services\NotificationHelper;
+use App\Services\ShippingCalculator;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -135,8 +138,44 @@ class OrderController extends Controller
                 ];
             }
 
-            $shippingCost = 0.0;
-            $totalAmount = round($subtotal + $shippingCost, 2);
+            $shippingRate = ShippingCalculator::resolveCost(
+                $validated['shipping_province'] ?? null,
+                $validated['shipping_courier'] ?? null,
+                $validated['shipping_service'] ?? null,
+            );
+            $shippingCost = $shippingRate ? (float) $shippingRate['cost'] : 0.0;
+
+            $couponCode = null;
+            $discountAmount = 0.0;
+            if (! empty($validated['coupon_code'])) {
+                $code = strtoupper(trim((string) $validated['coupon_code']));
+                $coupon = Coupon::where('code', $code)->where('is_active', true)->lockForUpdate()->first();
+                if (! $coupon) {
+                    throw ValidationException::withMessages([
+                        'coupon_code' => ['Kode voucher tidak valid atau tidak aktif.'],
+                    ]);
+                }
+                if ($coupon->expires_at && $coupon->expires_at->isPast()) {
+                    throw ValidationException::withMessages([
+                        'coupon_code' => ['Kode voucher sudah kedaluwarsa.'],
+                    ]);
+                }
+                if ($coupon->usage_limit !== null && $coupon->used_count >= $coupon->usage_limit) {
+                    throw ValidationException::withMessages([
+                        'coupon_code' => ['Kuota voucher sudah habis.'],
+                    ]);
+                }
+                if ($subtotal < (float) $coupon->min_order_amount) {
+                    throw ValidationException::withMessages([
+                        'coupon_code' => ['Total belanja belum memenuhi minimum voucher.'],
+                    ]);
+                }
+                $discountAmount = $coupon->computeDiscount($subtotal);
+                $couponCode = $coupon->code;
+                $coupon->increment('used_count');
+            }
+
+            $totalAmount = round(max(0.0, $subtotal - $discountAmount) + $shippingCost, 2);
 
             $order = Order::create([
                 'order_number' => 'SVS-'.now()->format('Ymd').'-'.strtoupper(Str::random(6)),
@@ -148,9 +187,13 @@ class OrderController extends Controller
                 'shipping_city' => $validated['shipping_city'],
                 'shipping_province' => $validated['shipping_province'],
                 'shipping_postal_code' => $validated['shipping_postal_code'],
+                'shipping_courier' => $shippingRate['courier'] ?? ($validated['shipping_courier'] ?? null),
+                'shipping_service' => $shippingRate['service'] ?? ($validated['shipping_service'] ?? null),
                 'payment_method' => $validated['payment_method'],
                 'subtotal' => round($subtotal, 2),
-                'shipping_cost' => $shippingCost,
+                'coupon_code' => $couponCode,
+                'discount_amount' => round($discountAmount, 2),
+                'shipping_cost' => round($shippingCost, 2),
                 'total_amount' => $totalAmount,
                 'payment_status' => 'pending',
                 'status' => Order::STATUS_PENDING,
@@ -165,6 +208,14 @@ class OrderController extends Controller
                 'status' => 'checked_out',
                 'checked_out_at' => now(),
             ]);
+
+            NotificationHelper::notifyAdmins(
+                'new_order',
+                "Order Baru {$order->order_number}",
+                "{$order->customer_name} membuat pesanan senilai Rp ".number_format((float) $order->total_amount, 0, ',', '.').'.',
+                'Order',
+                $order->id,
+            );
 
             return $order->load(['items', 'user']);
         });

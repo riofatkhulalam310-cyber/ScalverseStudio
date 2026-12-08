@@ -84,9 +84,14 @@ class RentalRepository {
     );
   }
 
-  Future<RentalBookingModel> confirmRentalPayment(int bookingId, {String? reference}) async {
+  Future<RentalBookingModel> confirmRentalPayment(
+    int bookingId, {
+    String? reference,
+    String? proofImage,
+  }) async {
     final response = await apiClient.post('/rental-bookings/$bookingId/confirm-payment', body: {
       if (reference != null && reference.isNotEmpty) 'payment_reference': reference,
+      if (proofImage != null && proofImage.isNotEmpty) 'payment_proof_image': proofImage,
     });
     return RentalBookingModel.fromJson(
       response['data'] as Map<String, dynamic>,

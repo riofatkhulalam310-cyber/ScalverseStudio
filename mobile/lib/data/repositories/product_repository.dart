@@ -134,4 +134,72 @@ class ProductRepository {
     final ids = (data['product_ids'] as List<dynamic>? ?? []).cast<int>().toSet();
     return (wishlisted: data['wishlisted'] as bool? ?? false, productIds: ids);
   }
+
+  Future<ProductReviewsSummary> getReviews(String slug) async {
+    final response = await apiClient.get('/catalog/products/$slug/reviews');
+    final data = (response['data'] as Map<String, dynamic>?) ?? {};
+    final list = (data['reviews'] as List<dynamic>?) ?? [];
+    return ProductReviewsSummary(
+      averageRating: (data['average_rating'] as num?)?.toDouble() ?? 0,
+      totalReviews: int.tryParse(data['total_reviews']?.toString() ?? '0') ?? 0,
+      reviews: list
+          .whereType<Map<String, dynamic>>()
+          .map(ProductReviewModel.fromJson)
+          .toList(),
+    );
+  }
+
+  Future<ProductReviewModel> submitReview(
+    int productId, {
+    required int rating,
+    String? comment,
+  }) async {
+    final response = await apiClient.post('/products/$productId/reviews', body: {
+      'rating': rating,
+      if (comment != null && comment.trim().isNotEmpty) 'comment': comment.trim(),
+    });
+    return ProductReviewModel.fromJson(response['data'] as Map<String, dynamic>);
+  }
+}
+
+class ProductReviewModel {
+  final int id;
+  final String reviewerName;
+  final int rating;
+  final String? comment;
+  final bool isVerifiedPurchase;
+  final String? createdAt;
+
+  const ProductReviewModel({
+    required this.id,
+    required this.reviewerName,
+    required this.rating,
+    this.comment,
+    required this.isVerifiedPurchase,
+    this.createdAt,
+  });
+
+  factory ProductReviewModel.fromJson(Map<String, dynamic> json) {
+    return ProductReviewModel(
+      id: int.tryParse(json['id']?.toString() ?? '0') ?? 0,
+      reviewerName: json['reviewer_name']?.toString() ?? 'Kolektor',
+      rating: int.tryParse(json['rating']?.toString() ?? '5') ?? 5,
+      comment: json['comment']?.toString(),
+      isVerifiedPurchase:
+          json['is_verified_purchase'] == true || json['is_verified_purchase'] == 1,
+      createdAt: json['created_at']?.toString(),
+    );
+  }
+}
+
+class ProductReviewsSummary {
+  final double averageRating;
+  final int totalReviews;
+  final List<ProductReviewModel> reviews;
+
+  const ProductReviewsSummary({
+    required this.averageRating,
+    required this.totalReviews,
+    required this.reviews,
+  });
 }

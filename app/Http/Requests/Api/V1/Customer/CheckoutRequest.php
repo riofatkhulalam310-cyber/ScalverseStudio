@@ -21,6 +21,9 @@ class CheckoutRequest extends FormRequest
             'shipping_city' => ['required', 'string', 'max:100'],
             'shipping_province' => ['required', 'string', 'max:100'],
             'shipping_postal_code' => ['required', 'string', 'max:20'],
+            'shipping_courier' => ['nullable', 'string', 'max:60'],
+            'shipping_service' => ['nullable', 'string', 'max:60'],
+            'coupon_code' => ['nullable', 'string', 'max:50'],
             'payment_method' => ['required', 'in:qris,bank_transfer,e_wallet,virtual_account,cod'],
             'notes' => ['nullable', 'string', 'max:1000'],
         ];

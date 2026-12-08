@@ -23,6 +23,7 @@ class RentalBookingResource extends JsonResource
             'payment_status' => $this->payment_status ?? 'pending',
             'payment_reference' => $this->payment_reference,
             'payment_confirmed_at' => $this->payment_confirmed_at?->toIso8601String(),
+            'payment_proof_image' => $this->payment_proof_image,
             'status' => $this->status,
             'customer_name' => $this->customer_name,
             'customer_phone' => $this->customer_phone,

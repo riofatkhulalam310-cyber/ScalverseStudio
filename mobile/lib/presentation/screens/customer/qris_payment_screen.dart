@@ -7,6 +7,8 @@ import '../../../core/services/app_services.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/formatters.dart';
 import '../../../core/utils/responsive.dart';
+import '../../../core/utils/web_file_helper.dart';
+import '../../widgets/payment_proof_viewer.dart';
 import '../../widgets/studio_artwork_box.dart';
 import 'order_history_screen.dart';
 
@@ -35,6 +37,8 @@ class QrisPaymentScreen extends StatefulWidget {
 class _QrisPaymentScreenState extends State<QrisPaymentScreen> {
   final _refCtrl = TextEditingController();
   bool _isSubmitting = false;
+  bool _pickingImage = false;
+  String? _proofImageDataUrl;
   late String _paymentStatus;
 
   String _merchantName = 'NSF TOURNAMENT, GAMING';
@@ -77,6 +81,24 @@ class _QrisPaymentScreenState extends State<QrisPaymentScreen> {
     );
   }
 
+  Future<void> _pickProofImage() async {
+    setState(() => _pickingImage = true);
+    try {
+      final dataUrl = await WebFileHelper.pickCompressedImageDataUrl();
+      if (!mounted) return;
+      if (dataUrl != null) {
+        setState(() => _proofImageDataUrl = dataUrl);
+      }
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Tidak dapat membaca file gambar yang dipilih.')),
+      );
+    } finally {
+      if (mounted) setState(() => _pickingImage = false);
+    }
+  }
+
   Future<void> _confirmPayment() async {
     setState(() => _isSubmitting = true);
     try {
@@ -85,15 +107,18 @@ class _QrisPaymentScreenState extends State<QrisPaymentScreen> {
         final updated = await widget.services.rentalRepository.confirmRentalPayment(
           widget.referenceId,
           reference: ref,
+          proofImage: _proofImageDataUrl,
         );
         _paymentStatus = updated.paymentStatus;
       } else {
         final updated = await widget.services.orderRepository.confirmOrderPayment(
           widget.referenceId,
           reference: ref,
+          proofImage: _proofImageDataUrl,
         );
         _paymentStatus = updated.paymentStatus;
       }
+      widget.services.refreshNotifications();
       if (!mounted) return;
       setState(() => _isSubmitting = false);
       ScaffoldMessenger.of(context).showSnackBar(
@@ -247,6 +272,95 @@ class _QrisPaymentScreenState extends State<QrisPaymentScreen> {
               decoration: const InputDecoration(
                 labelText: 'Nama Pengirim / No. Referensi QRIS (opsional)',
                 hintText: 'Contoh: Budi / GoPay 1234',
+              ),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppColors.surfaceElevated,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: AppColors.borderSubtle),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.receipt_outlined, size: 16, color: AppColors.textSecondary),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'Foto / Screenshot Bukti Transfer (Opsional)',
+                          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                      if (_proofImageDataUrl != null)
+                        TextButton(
+                          onPressed: () => setState(() => _proofImageDataUrl = null),
+                          child: const Text('Hapus', style: TextStyle(fontSize: 12, color: AppColors.primaryAccent)),
+                        ),
+                    ],
+                  ),
+                  if (_proofImageDataUrl != null) ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Builder(
+                          builder: (_) {
+                            final bytes = decodeDataImageBytes(_proofImageDataUrl);
+                            if (bytes == null) return const SizedBox.shrink();
+                            return GestureDetector(
+                              onTap: () => showPaymentProofDialog(
+                                context,
+                                dataUrl: _proofImageDataUrl,
+                                title: 'Pratinjau Bukti Pembayaran',
+                                reference: _refCtrl.text.trim(),
+                              ),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(6),
+                                child: Image.memory(bytes, width: 64, height: 64, fit: BoxFit.cover),
+                              ),
+                            );
+                          },
+                        ),
+                        const SizedBox(width: 10),
+                        const Expanded(
+                          child: Text(
+                            'Foto bukti siap dikirim & dikompresi otomatis.',
+                            style: TextStyle(fontSize: 12, color: AppColors.success),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                  ] else
+                    const Padding(
+                      padding: EdgeInsets.only(top: 4, bottom: 8),
+                      child: Text(
+                        'Unggah screenshot QRIS untuk mempercepat verifikasi admin.',
+                        style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
+                      ),
+                    ),
+                  OutlinedButton.icon(
+                    onPressed: (_isSubmitting || _pickingImage || _paymentStatus == 'paid')
+                        ? null
+                        : _pickProofImage,
+                    icon: const Icon(Icons.upload_file_outlined, size: 16),
+                    label: Text(
+                      _pickingImage
+                          ? 'Memproses Gambar...'
+                          : _proofImageDataUrl == null
+                              ? 'Unggah Foto Bukti Transfer'
+                              : 'Ganti Foto Bukti',
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(double.infinity, 40),
+                      foregroundColor: AppColors.textPrimary,
+                      side: const BorderSide(color: AppColors.borderSubtle),
+                    ),
+                  ),
+                ],
               ),
             ),
             const SizedBox(height: 16),

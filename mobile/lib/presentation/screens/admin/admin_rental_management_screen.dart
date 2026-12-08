@@ -4,6 +4,7 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/formatters.dart';
 import '../../../core/utils/responsive.dart';
 import '../../../data/repositories/admin_repository.dart';
+import '../../widgets/payment_proof_viewer.dart';
 
 class AdminRentalManagementScreen extends StatefulWidget {
   final AdminRepository repository;
@@ -359,6 +360,18 @@ class _AdminRentalManagementScreenState extends State<AdminRentalManagementScree
                               spacing: 8,
                               runSpacing: 8,
                               children: [
+                                if (b['payment_proof_image'] != null &&
+                                    '${b['payment_proof_image']}'.isNotEmpty)
+                                  OutlinedButton.icon(
+                                    onPressed: () => showPaymentProofDialog(
+                                      context,
+                                      dataUrl: b['payment_proof_image'] as String?,
+                                      title: 'Bukti QRIS ${b['booking_number']}',
+                                      reference: b['payment_reference'] as String?,
+                                    ),
+                                    icon: const Icon(Icons.image_outlined, size: 16),
+                                    label: const Text('Lihat Bukti Transfer'),
+                                  ),
                                 if ((b['payment_status'] == 'awaiting_verification' ||
                                         b['payment_status'] == 'pending') &&
                                     status != 'cancelled')

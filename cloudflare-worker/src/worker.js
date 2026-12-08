@@ -408,6 +408,7 @@ async function hydrateRentalBookings(env, rows) {
       payment_method: b.payment_method ?? 'qris',
       payment_status: b.payment_status ?? 'pending',
       payment_reference: b.payment_reference ?? null,
+      payment_proof_image: b.payment_proof_image ?? null,
       payment_confirmed_at: b.payment_confirmed_at ?? null,
       status: b.status ?? 'pending',
       customer_name: b.customer_name,
@@ -480,9 +481,16 @@ async function hydrateOrders(env, rows) {
       shipping_city: o.shipping_city ?? null,
       shipping_province: o.shipping_province ?? null,
       shipping_postal_code: o.shipping_postal_code ?? null,
+      shipping_courier: o.shipping_courier ?? null,
+      shipping_service: o.shipping_service ?? null,
+      tracking_number: o.tracking_number ?? null,
+      shipped_at: o.shipped_at ?? null,
+      coupon_code: o.coupon_code ?? null,
+      discount_amount: Number(o.discount_amount ?? 0),
       payment_method: o.payment_method ?? 'bank_transfer',
       payment_status: o.payment_status ?? 'pending',
       payment_reference: o.payment_reference ?? null,
+      payment_proof_image: o.payment_proof_image ?? null,
       payment_confirmed_at: o.payment_confirmed_at ?? null,
       status: o.status ?? 'pending',
       subtotal: Number(o.subtotal ?? o.total_amount ?? 0),
@@ -608,6 +616,113 @@ async function logActivity(env, adminId, action, subjectType, subjectId, descrip
     .run();
 }
 
+function zoneMultiplierForProvince(province) {
+  const p = String(province || '').trim().toLowerCase();
+  if (!p || p.includes('jakarta') || p.includes('banten') || p.includes('jawa barat')) return 0;
+  if (p.includes('jawa') || p.includes('yogyakarta')) return 1;
+  if (p.includes('bali') || p.includes('sumatera') || p.includes('lampung')) return 2;
+  return 3;
+}
+
+function getShippingRates(province) {
+  const zone = zoneMultiplierForProvince(province);
+  return [
+    {
+      courier: 'JNE',
+      service: 'REG',
+      label: 'JNE Reguler (2–4 hari)',
+      estimated_days: '2–4 hari',
+      cost: 18000 + zone * 9000,
+    },
+    {
+      courier: 'JNE',
+      service: 'YES',
+      label: 'JNE YES (1–2 hari)',
+      estimated_days: '1–2 hari',
+      cost: 32000 + zone * 12000,
+    },
+    {
+      courier: 'J&T',
+      service: 'EZ',
+      label: 'J&T Express EZ (2–3 hari)',
+      estimated_days: '2–3 hari',
+      cost: 19000 + zone * 8500,
+    },
+    {
+      courier: 'SiCepat',
+      service: 'BEST',
+      label: 'SiCepat BEST (1–2 hari)',
+      estimated_days: '1–2 hari',
+      cost: 24000 + zone * 9500,
+    },
+    {
+      courier: 'Studio Pickup',
+      service: 'PICKUP',
+      label: 'Ambil Langsung di ScaleVerse Studio (Gratis)',
+      estimated_days: 'Hari yang sama',
+      cost: 0,
+    },
+  ];
+}
+
+function resolveShippingRate(province, courier, service) {
+  if (!courier && !service) return null;
+  const c = String(courier || '').trim().toLowerCase();
+  const s = String(service || '').trim().toLowerCase();
+  return (
+    getShippingRates(province).find(
+      (opt) => (c === '' || opt.courier.toLowerCase() === c) && (s === '' || opt.service.toLowerCase() === s)
+    ) || null
+  );
+}
+
+function computeCouponDiscount(coupon, subtotal) {
+  const sub = Number(subtotal || 0);
+  if (coupon.discount_type === 'percent') {
+    const raw = Math.round(sub * (Number(coupon.discount_value) / 100) * 100) / 100;
+    if (coupon.max_discount_amount != null) {
+      return Math.min(raw, Number(coupon.max_discount_amount), sub);
+    }
+    return Math.min(raw, sub);
+  }
+  return Math.min(Number(coupon.discount_value), sub);
+}
+
+function sanitizeProofImage(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('data:image/') || trimmed.length > 650000) return null;
+  return trimmed;
+}
+
+async function notifyUser(env, userId, type, title, message, referenceType = null, referenceId = null) {
+  if (!userId) return;
+  const ts = nowIso();
+  await env.DB.prepare(
+    'INSERT INTO app_notifications (user_id, type, title, message, reference_type, reference_id, is_read, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)'
+  )
+    .bind(userId, type, title, message, referenceType, referenceId, ts, ts)
+    .run();
+}
+
+async function notifyAdmins(env, type, title, message, referenceType = null, referenceId = null) {
+  const admins =
+    (
+      await env.DB.prepare(
+        "SELECT u.id FROM users u JOIN roles r ON r.id = u.role_id WHERE r.name IN ('super_admin', 'admin')"
+      ).all()
+    ).results || [];
+  if (!admins.length) return;
+  const ts = nowIso();
+  await env.DB.batch(
+    admins.map((a) =>
+      env.DB.prepare(
+        'INSERT INTO app_notifications (user_id, type, title, message, reference_type, reference_id, is_read, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)'
+      ).bind(a.id, type, title, message, referenceType, referenceId, ts, ts)
+    )
+  );
+}
+
 function calcDaysInclusive(startStr, endStr) {
   const s = new Date(`${startStr}T00:00:00Z`);
   const e = new Date(`${endStr}T00:00:00Z`);
@@ -642,6 +757,30 @@ async function handleApi(request, env, url) {
   }
   if (method === 'GET' && path === '/payment/qris') {
     return ok(QRIS_CONFIG);
+  }
+
+  if (method === 'GET' && path === '/shipping/rates') {
+    return ok(getShippingRates(qs.get('province')));
+  }
+
+  if (method === 'GET' && path === '/coupons') {
+    const rows = (
+      await env.DB.prepare(
+        "SELECT code, title, discount_type, discount_value, min_order_amount, max_discount_amount, expires_at FROM coupons WHERE is_active = 1 ORDER BY min_order_amount ASC"
+      ).all()
+    ).results || [];
+    const now = Date.now();
+    const active = rows
+      .filter((c) => !c.expires_at || Date.parse(c.expires_at) > now)
+      .map((c) => ({
+        code: c.code,
+        title: c.title,
+        discount_type: c.discount_type,
+        discount_value: Number(c.discount_value),
+        min_order_amount: Number(c.min_order_amount ?? 0),
+        max_discount_amount: c.max_discount_amount != null ? Number(c.max_discount_amount) : null,
+      }));
+    return ok(active);
   }
 
   // 2. Public Catalog
@@ -752,6 +891,32 @@ async function handleApi(request, env, url) {
   }
 
   let match;
+  if (method === 'GET' && (match = path.match(/^\/catalog\/products\/([^/]+)\/reviews$/))) {
+    const prod = await env.DB.prepare('SELECT id FROM products WHERE slug = ? AND is_active = 1').bind(decodeURIComponent(match[1])).first();
+    if (!prod) return err('Product not found.', 404);
+    const rows = (
+      await env.DB.prepare(
+        'SELECT id, reviewer_name, rating, comment, is_verified_purchase, created_at FROM product_reviews WHERE product_id = ? ORDER BY id DESC LIMIT 50'
+      )
+        .bind(prod.id)
+        .all()
+    ).results || [];
+    const count = rows.length;
+    const avg = count > 0 ? Math.round((rows.reduce((s, r) => s + Number(r.rating), 0) / count) * 10) / 10 : 0;
+    return ok({
+      average_rating: avg,
+      total_reviews: count,
+      reviews: rows.map((r) => ({
+        id: Number(r.id),
+        reviewer_name: r.reviewer_name,
+        rating: Number(r.rating),
+        comment: r.comment ?? null,
+        is_verified_purchase: Boolean(r.is_verified_purchase),
+        created_at: r.created_at,
+      })),
+    });
+  }
+
   if (method === 'GET' && (match = path.match(/^\/catalog\/products\/([^/]+)$/))) {
     const slug = decodeURIComponent(match[1]);
     const prod = await env.DB.prepare('SELECT * FROM products WHERE slug = ? AND is_active = 1').bind(slug).first();
@@ -1140,15 +1305,41 @@ async function handleApi(request, env, url) {
     }
 
     subtotal = Math.round(subtotal * 100) / 100;
+    const resolvedShipping = resolveShippingRate(body.shipping_province, body.shipping_courier, body.shipping_service);
+    const shippingCourier = resolvedShipping ? resolvedShipping.courier : body.shipping_courier ? String(body.shipping_courier).trim() : null;
+    const shippingService = resolvedShipping ? resolvedShipping.service : body.shipping_service ? String(body.shipping_service).trim() : null;
+    const shippingCost = resolvedShipping ? Number(resolvedShipping.cost) : 0;
+
+    let appliedCoupon = null;
+    let discountAmount = 0;
+    if (body.coupon_code && String(body.coupon_code).trim()) {
+      const code = String(body.coupon_code).trim().toUpperCase();
+      const coupon = await env.DB.prepare('SELECT * FROM coupons WHERE UPPER(code) = ? AND is_active = 1').bind(code).first();
+      if (!coupon) return err('Kode voucher tidak ditemukan atau sudah tidak aktif.', 422);
+      if (coupon.expires_at && Date.parse(coupon.expires_at) <= Date.now()) {
+        return err('Kode voucher ini sudah kedaluwarsa.', 422);
+      }
+      if (coupon.usage_limit != null && Number(coupon.used_count ?? 0) >= Number(coupon.usage_limit)) {
+        return err('Kuota penggunaan voucher sudah habis.', 422);
+      }
+      if (subtotal < Number(coupon.min_order_amount ?? 0)) {
+        return err(`Minimum belanja untuk voucher ini adalah Rp ${Number(coupon.min_order_amount)}.`, 422);
+      }
+      appliedCoupon = coupon;
+      discountAmount = computeCouponDiscount(coupon, subtotal);
+    }
+
+    const totalAmount = Math.max(0, Math.round((subtotal - discountAmount + shippingCost) * 100) / 100);
     const ts = nowIso();
     const orderNumber = `SVS-${todayString().replace(/-/g, '')}-${randomCode(6)}`;
     const ins = await env.DB.prepare(
       `INSERT INTO orders (
         order_number, user_id, customer_name, customer_email, customer_phone,
         shipping_address, shipping_city, shipping_province, shipping_postal_code,
+        shipping_courier, shipping_service, coupon_code, discount_amount,
         payment_method, subtotal, shipping_cost, total_amount,
         payment_status, status, notes, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'pending', 'pending', ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'pending', ?, ?, ?)`
     )
       .bind(
         orderNumber,
@@ -1160,9 +1351,14 @@ async function handleApi(request, env, url) {
         String(body.shipping_city).trim(),
         String(body.shipping_province).trim(),
         String(body.shipping_postal_code).trim(),
+        shippingCourier,
+        shippingService,
+        appliedCoupon ? appliedCoupon.code : null,
+        discountAmount,
         String(body.payment_method).trim(),
         subtotal,
-        subtotal,
+        shippingCost,
+        totalAmount,
         body.notes ? String(body.notes).trim() : null,
         ts,
         ts
@@ -1186,12 +1382,27 @@ async function handleApi(request, env, url) {
         ts
       )
     );
-    await env.DB.batch([
+    const postBatch = [
       ...stockStatements,
       ...itemStmts,
       env.DB.prepare("UPDATE carts SET status = 'checked_out', checked_out_at = ?, updated_at = ? WHERE id = ?")
         .bind(ts, ts, cart.id),
-    ]);
+    ];
+    if (appliedCoupon) {
+      postBatch.push(
+        env.DB.prepare('UPDATE coupons SET used_count = used_count + 1, updated_at = ? WHERE id = ?').bind(ts, appliedCoupon.id)
+      );
+    }
+    await env.DB.batch(postBatch);
+
+    await notifyAdmins(
+      env,
+      'order_new',
+      'Pesanan Baru Masuk',
+      `Order ${orderNumber} dari ${String(body.customer_name).trim()} senilai Rp ${Math.round(totalAmount)}.`,
+      'order',
+      orderId
+    );
 
     const orderRow = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(orderId).first();
     const [hydrated] = await hydrateOrders(env, [orderRow]);
@@ -1225,12 +1436,24 @@ async function handleApi(request, env, url) {
     if (order.status === 'cancelled') return err('Cancelled orders cannot be confirmed for payment.', 422);
     if (order.payment_status === 'paid') return err('This order has already been verified as paid.', 422);
     const body = await readBody(request);
+    if (body.payment_proof_image && !sanitizeProofImage(body.payment_proof_image)) {
+      return err('Format atau ukuran bukti transfer tidak valid (maks ~480KB data URL gambar).', 422);
+    }
+    const proofImage = sanitizeProofImage(body.payment_proof_image);
     const ts = nowIso();
     await env.DB.prepare(
-      "UPDATE orders SET payment_status = 'awaiting_verification', payment_reference = COALESCE(?, payment_reference), payment_confirmed_at = ?, updated_at = ? WHERE id = ?"
+      "UPDATE orders SET payment_status = 'awaiting_verification', payment_reference = COALESCE(?, payment_reference), payment_proof_image = COALESCE(?, payment_proof_image), payment_confirmed_at = ?, updated_at = ? WHERE id = ?"
     )
-      .bind(body.payment_reference ? String(body.payment_reference).trim() : null, ts, ts, order.id)
+      .bind(body.payment_reference ? String(body.payment_reference).trim() : null, proofImage, ts, ts, order.id)
       .run();
+    await notifyAdmins(
+      env,
+      'payment_submitted',
+      'Bukti Pembayaran QRIS Order',
+      `${user.name} mengirim konfirmasi pembayaran untuk ${order.order_number}.`,
+      'order',
+      order.id
+    );
     const updated = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(order.id).first();
     const [hydrated] = await hydrateOrders(env, [updated]);
     return ok(hydrated, 'Payment confirmation submitted. Admin will verify shortly.');
@@ -1325,12 +1548,24 @@ async function handleApi(request, env, url) {
     if (b.status === 'cancelled') return err('Cancelled bookings cannot be confirmed.', 422);
     if (b.payment_status === 'paid') return err('Already verified as paid.', 422);
     const body = await readBody(request);
+    if (body.payment_proof_image && !sanitizeProofImage(body.payment_proof_image)) {
+      return err('Format atau ukuran bukti transfer tidak valid (maks ~480KB data URL gambar).', 422);
+    }
+    const proofImage = sanitizeProofImage(body.payment_proof_image);
     const ts = nowIso();
     await env.DB.prepare(
-      "UPDATE rental_bookings SET payment_status = 'awaiting_verification', payment_reference = COALESCE(?, payment_reference), payment_confirmed_at = ?, updated_at = ? WHERE id = ?"
+      "UPDATE rental_bookings SET payment_status = 'awaiting_verification', payment_reference = COALESCE(?, payment_reference), payment_proof_image = COALESCE(?, payment_proof_image), payment_confirmed_at = ?, updated_at = ? WHERE id = ?"
     )
-      .bind(body.payment_reference ? String(body.payment_reference).trim() : null, ts, ts, b.id)
+      .bind(body.payment_reference ? String(body.payment_reference).trim() : null, proofImage, ts, ts, b.id)
       .run();
+    await notifyAdmins(
+      env,
+      'rental_payment_submitted',
+      'Bukti Pembayaran QRIS Rental',
+      `${user.name} mengirim konfirmasi pembayaran sewa untuk ${b.booking_number}.`,
+      'rental_booking',
+      b.id
+    );
     const updated = await env.DB.prepare('SELECT * FROM rental_bookings WHERE id = ?').bind(b.id).first();
     const [hydrated] = await hydrateRentalBookings(env, [updated]);
     return ok(hydrated, 'Rental payment confirmation submitted.');
@@ -1366,6 +1601,108 @@ async function handleApi(request, env, url) {
     }
     const rows = await env.DB.prepare('SELECT product_id FROM wishlists WHERE user_id = ?').bind(user.id).all();
     return ok({ wishlisted, product_ids: (rows.results || []).map((r) => Number(r.product_id)) });
+  }
+
+  // Coupons validation
+  if (method === 'POST' && path === '/coupons/validate') {
+    const body = await readBody(request);
+    const code = String(body.code || '').trim().toUpperCase();
+    const subtotal = Number(body.subtotal ?? 0);
+    if (!code) return err('Kode voucher wajib diisi.', 422);
+    const coupon = await env.DB.prepare('SELECT * FROM coupons WHERE UPPER(code) = ? AND is_active = 1').bind(code).first();
+    if (!coupon) return err('Kode voucher tidak ditemukan atau sudah tidak aktif.', 422);
+    if (coupon.expires_at && Date.parse(coupon.expires_at) <= Date.now()) {
+      return err('Kode voucher ini sudah kedaluwarsa.', 422);
+    }
+    if (coupon.usage_limit != null && Number(coupon.used_count ?? 0) >= Number(coupon.usage_limit)) {
+      return err('Kuota penggunaan voucher sudah habis.', 422);
+    }
+    if (subtotal < Number(coupon.min_order_amount ?? 0)) {
+      return err(`Minimum belanja untuk voucher ini adalah Rp ${Number(coupon.min_order_amount)}.`, 422);
+    }
+    return ok(
+      {
+        code: coupon.code,
+        title: coupon.title,
+        discount_type: coupon.discount_type,
+        discount_value: Number(coupon.discount_value),
+        discount_amount: computeCouponDiscount(coupon, subtotal),
+      },
+      'Voucher berhasil diterapkan!'
+    );
+  }
+
+  // Product Reviews
+  if (method === 'POST' && (match = path.match(/^\/products\/(\d+)\/reviews$/))) {
+    const productId = parseInt(match[1], 10);
+    const prod = await env.DB.prepare('SELECT id FROM products WHERE id = ? AND is_active = 1').bind(productId).first();
+    if (!prod) return err('Product not found.', 404);
+    const body = await readBody(request);
+    const rating = parseInt(body.rating, 10);
+    if (!rating || rating < 1 || rating > 5) return err('Rating harus antara 1 sampai 5.', 422);
+    const comment = body.comment ? String(body.comment).trim().slice(0, 1000) : null;
+    const bought = await env.DB.prepare(
+      "SELECT oi.id FROM order_items oi JOIN orders o ON o.id = oi.order_id WHERE o.user_id = ? AND o.status != 'cancelled' AND oi.product_id = ? LIMIT 1"
+    )
+      .bind(user.id, productId)
+      .first();
+    const ts = nowIso();
+    const ins = await env.DB.prepare(
+      'INSERT INTO product_reviews (product_id, user_id, reviewer_name, rating, comment, is_verified_purchase, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    )
+      .bind(productId, user.id, user.name, rating, comment, bought ? 1 : 0, ts, ts)
+      .run();
+    return ok(
+      {
+        id: ins.meta.last_row_id,
+        reviewer_name: user.name,
+        rating,
+        comment,
+        is_verified_purchase: Boolean(bought),
+        created_at: ts,
+      },
+      'Ulasan berhasil dikirim.',
+      201
+    );
+  }
+
+  // Notifications
+  if (method === 'GET' && path === '/notifications') {
+    const rows = (
+      await env.DB.prepare('SELECT * FROM app_notifications WHERE user_id = ? ORDER BY id DESC LIMIT 40').bind(user.id).all()
+    ).results || [];
+    const unreadRow = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM app_notifications WHERE user_id = ? AND is_read = 0')
+      .bind(user.id)
+      .first();
+    return ok({
+      unread_count: Number(unreadRow?.cnt ?? 0),
+      notifications: rows.map((n) => ({
+        id: Number(n.id),
+        type: n.type,
+        title: n.title,
+        message: n.message,
+        reference_type: n.reference_type ?? null,
+        reference_id: n.reference_id != null ? Number(n.reference_id) : null,
+        is_read: Boolean(n.is_read),
+        created_at: n.created_at,
+      })),
+    });
+  }
+
+  if (method === 'PATCH' && (match = path.match(/^\/notifications\/(\d+)\/read$/))) {
+    const notifId = parseInt(match[1], 10);
+    const notif = await env.DB.prepare('SELECT id, user_id FROM app_notifications WHERE id = ?').bind(notifId).first();
+    if (!notif) return err('Notification not found.', 404);
+    if (Number(notif.user_id) !== Number(user.id)) return err('Forbidden.', 403);
+    await env.DB.prepare('UPDATE app_notifications SET is_read = 1, updated_at = ? WHERE id = ?').bind(nowIso(), notifId).run();
+    return ok(null, 'Notification marked as read.');
+  }
+
+  if (method === 'POST' && path === '/notifications/read-all') {
+    await env.DB.prepare('UPDATE app_notifications SET is_read = 1, updated_at = ? WHERE user_id = ? AND is_read = 0')
+      .bind(nowIso(), user.id)
+      .run();
+    return ok(null, 'All notifications marked as read.');
   }
 
   // 7. Admin Routes
@@ -1466,9 +1803,15 @@ async function handleApi(request, env, url) {
           customer_email: o.customer_email,
           customer_phone: o.customer_phone,
           total_amount: o.total_amount,
+          shipping_courier: o.shipping_courier,
+          shipping_service: o.shipping_service,
+          tracking_number: o.tracking_number,
+          coupon_code: o.coupon_code,
+          discount_amount: o.discount_amount,
           payment_method: o.payment_method,
           payment_status: o.payment_status,
           payment_reference: o.payment_reference,
+          payment_proof_image: o.payment_proof_image,
           payment_confirmed_at: o.payment_confirmed_at,
           status: o.status,
           items_count: o.item_count,
@@ -1488,6 +1831,7 @@ async function handleApi(request, env, url) {
           total_cost: b.total_cost,
           payment_status: b.payment_status,
           payment_reference: b.payment_reference,
+          payment_proof_image: b.payment_proof_image,
           payment_confirmed_at: b.payment_confirmed_at,
           status: b.status,
           created_at: b.created_at,
@@ -1652,11 +1996,40 @@ async function handleApi(request, env, url) {
         }
       }
 
+      const ts = nowIso();
+      const nextTracking = body.tracking_number ? String(body.tracking_number).trim() : order.tracking_number ?? null;
+      const nextCourier = body.shipping_courier ? String(body.shipping_courier).trim() : order.shipping_courier ?? null;
+      const nextService = body.shipping_service ? String(body.shipping_service).trim() : order.shipping_service ?? null;
+      const nextShippedAt = order.shipped_at ?? (newStatus === 'shipped' ? ts : null);
+
       await env.DB.batch([
         ...restoreStmts,
-        env.DB.prepare('UPDATE orders SET status = ?, payment_status = ?, updated_at = ? WHERE id = ?')
-          .bind(newStatus, newPaymentStatus, nowIso(), orderId),
+        env.DB.prepare(
+          'UPDATE orders SET status = ?, payment_status = ?, tracking_number = ?, shipping_courier = ?, shipping_service = ?, shipped_at = ?, updated_at = ? WHERE id = ?'
+        ).bind(newStatus, newPaymentStatus, nextTracking, nextCourier, nextService, nextShippedAt, ts, orderId),
       ]);
+
+      if (newPaymentStatus === 'paid' && oldPayment !== 'paid') {
+        await notifyUser(
+          env,
+          order.user_id,
+          'order_paid',
+          'Pembayaran Diverifikasi',
+          `Pembayaran untuk pesanan ${order.order_number} telah diverifikasi oleh admin.`,
+          'order',
+          orderId
+        );
+      } else if (newStatus !== oldStatus) {
+        const msgMap = {
+          processing: `Pesanan ${order.order_number} sedang dikemas oleh tim ScaleVerse Studio.`,
+          shipped: `Pesanan ${order.order_number} telah dikirim${nextTracking ? ` (Resi: ${nextTracking})` : ''}.`,
+          completed: `Pesanan ${order.order_number} telah selesai. Terima kasih telah berbelanja!`,
+          cancelled: `Pesanan ${order.order_number} dibatalkan dan stok dikembalikan.`,
+        };
+        if (msgMap[newStatus]) {
+          await notifyUser(env, order.user_id, `order_${newStatus}`, `Update Pesanan ${order.order_number}`, msgMap[newStatus], 'order', orderId);
+        }
+      }
 
       const methodLabel = String(order.payment_method || 'qris').toUpperCase();
       const desc =
@@ -2055,6 +2428,28 @@ async function handleApi(request, env, url) {
           ? `${user.name} approved payment & updated rental ${b.booking_number} to ${newStatus}.`
           : `${user.name} updated rental ${b.booking_number} from ${oldStatus} to ${newStatus} (payment: ${newPaymentStatus}).`;
       await logActivity(env, user.id, 'update_rental_status', 'RentalBooking', id, desc, { status: oldStatus, payment_status: oldPayment }, { status: newStatus, payment_status: newPaymentStatus }, request);
+
+      if (newPaymentStatus === 'paid' && oldPayment !== 'paid') {
+        await notifyUser(
+          env,
+          b.user_id,
+          'rental_paid',
+          'Pembayaran Sewa Diverifikasi',
+          `Pembayaran untuk booking rental ${b.booking_number} telah diverifikasi.`,
+          'rental_booking',
+          id
+        );
+      } else if (newStatus !== oldStatus) {
+        const msgMap = {
+          confirmed: `Booking rental ${b.booking_number} telah dikonfirmasi siap dipakai.`,
+          active: `Masa sewa untuk booking ${b.booking_number} sedang berlangsung.`,
+          returned: `Pengembalian booking ${b.booking_number} telah selesai dicatat.`,
+          cancelled: `Booking rental ${b.booking_number} dibatalkan.`,
+        };
+        if (msgMap[newStatus]) {
+          await notifyUser(env, b.user_id, `rental_${newStatus}`, `Update Rental ${b.booking_number}`, msgMap[newStatus], 'rental_booking', id);
+        }
+      }
 
       const updated = await env.DB.prepare('SELECT * FROM rental_bookings WHERE id = ?').bind(id).first();
       const [hydrated] = await hydrateRentalBookings(env, [updated]);

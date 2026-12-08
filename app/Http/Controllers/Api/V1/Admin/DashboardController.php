@@ -87,6 +87,7 @@ class DashboardController extends Controller
                     'payment_status' => $o->payment_status,
                     'payment_reference' => $o->payment_reference,
                     'payment_confirmed_at' => $o->payment_confirmed_at?->toISOString(),
+                    'payment_proof_image' => $o->payment_proof_image,
                     'status' => $o->status,
                     'items_count' => $o->items_count,
                     'items' => $o->items->map(fn ($item) => [
@@ -119,6 +120,7 @@ class DashboardController extends Controller
                     'payment_status' => $b->payment_status,
                     'payment_reference' => $b->payment_reference,
                     'payment_confirmed_at' => $b->payment_confirmed_at?->toISOString(),
+                    'payment_proof_image' => $b->payment_proof_image,
                     'status' => $b->status,
                     'created_at' => $b->created_at?->toISOString(),
                 ]),

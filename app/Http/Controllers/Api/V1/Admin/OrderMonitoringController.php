@@ -7,6 +7,7 @@ use App\Models\Order;
 use App\Models\Package;
 use App\Models\Product;
 use App\Services\ActivityLogger;
+use App\Services\NotificationHelper;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -67,6 +68,8 @@ class OrderMonitoringController extends Controller
         $validated = $request->validate([
             'status' => ['required', 'in:pending,paid,processing,shipped,completed,cancelled'],
             'payment_status' => ['nullable', 'in:pending,awaiting_verification,paid,failed,refunded'],
+            'tracking_number' => ['nullable', 'string', 'max:120'],
+            'shipping_courier' => ['nullable', 'string', 'max:60'],
         ]);
 
         $oldStatus = $order->status;
@@ -92,9 +95,15 @@ class OrderMonitoringController extends Controller
                     ? 'paid'
                     : ($newStatus === Order::STATUS_CANCELLED && $oldPayment !== 'paid' ? 'failed' : $order->payment_status));
 
+            $trackingNumber = $validated['tracking_number'] ?? $order->tracking_number;
+            $courier = $validated['shipping_courier'] ?? $order->shipping_courier;
+
             $order->update([
                 'status' => $newStatus,
                 'payment_status' => $newPaymentStatus,
+                'tracking_number' => $trackingNumber,
+                'shipping_courier' => $courier,
+                'shipped_at' => ($newStatus === Order::STATUS_SHIPPED && ! $order->shipped_at) ? now() : $order->shipped_at,
             ]);
 
             $paymentMethodLabel = strtoupper((string) ($order->payment_method ?? 'bank_transfer'));
@@ -113,9 +122,41 @@ class OrderMonitoringController extends Controller
                 $order->id,
                 $description,
                 ['status' => $oldStatus, 'payment_status' => $oldPayment],
-                ['status' => $order->status, 'payment_status' => $order->payment_status],
+                ['status' => $order->status, 'payment_status' => $order->payment_status, 'tracking_number' => $order->tracking_number],
                 $request,
             );
+
+            if ($order->user_id) {
+                if ($newPaymentStatus === 'paid' && $oldPayment !== 'paid') {
+                    NotificationHelper::notifyUser(
+                        $order->user_id,
+                        'order_approved',
+                        "Pembayaran Diterima ({$order->order_number})",
+                        'Pembayaran Anda telah diverifikasi admin dan pesanan sedang diproses.',
+                        'Order',
+                        $order->id,
+                    );
+                } elseif ($newStatus === Order::STATUS_SHIPPED && $oldStatus !== Order::STATUS_SHIPPED) {
+                    $resiText = $trackingNumber ? " No. Resi ({$courier}): {$trackingNumber}." : '';
+                    NotificationHelper::notifyUser(
+                        $order->user_id,
+                        'order_shipped',
+                        "Pesanan Dikirim ({$order->order_number})",
+                        "Pesanan Anda sedang dalam pengiriman.{$resiText}",
+                        'Order',
+                        $order->id,
+                    );
+                } elseif ($newStatus === Order::STATUS_CANCELLED && $oldStatus !== Order::STATUS_CANCELLED) {
+                    NotificationHelper::notifyUser(
+                        $order->user_id,
+                        'order_cancelled',
+                        "Pesanan Dibatalkan ({$order->order_number})",
+                        'Pesanan Anda dibatalkan oleh admin dan stok telah dikembalikan.',
+                        'Order',
+                        $order->id,
+                    );
+                }
+            }
         });
 
         return response()->json([
@@ -140,6 +181,10 @@ class OrderMonitoringController extends Controller
             'shipping_city' => $order->shipping_city,
             'shipping_province' => $order->shipping_province,
             'shipping_postal_code' => $order->shipping_postal_code,
+            'shipping_courier' => $order->shipping_courier,
+            'shipping_service' => $order->shipping_service,
+            'tracking_number' => $order->tracking_number,
+            'shipped_at' => $order->shipped_at?->toISOString(),
             'payment_method' => $order->payment_method ?? 'bank_transfer',
             'items' => $order->items->map(fn ($item) => [
                 'id' => $item->id,
@@ -151,10 +196,15 @@ class OrderMonitoringController extends Controller
                 'subtotal' => (float) $item->subtotal,
             ]),
             'item_count' => $order->items->sum('quantity'),
+            'subtotal' => (float) ($order->subtotal > 0 ? $order->subtotal : $order->total_amount),
+            'coupon_code' => $order->coupon_code,
+            'discount_amount' => (float) ($order->discount_amount ?? 0),
+            'shipping_cost' => (float) ($order->shipping_cost ?? 0),
             'total_amount' => (float) $order->total_amount,
             'payment_status' => $order->payment_status,
             'payment_reference' => $order->payment_reference,
             'payment_confirmed_at' => $order->payment_confirmed_at?->toISOString(),
+            'payment_proof_image' => $order->payment_proof_image,
             'status' => $order->status,
             'notes' => $order->notes,
             'created_at' => $order->created_at?->toISOString(),

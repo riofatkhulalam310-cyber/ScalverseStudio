@@ -165,10 +165,19 @@ class AdminRepository {
     int id, {
     required String status,
     String? paymentStatus,
+    String? trackingNumber,
+    String? shippingCourier,
+    String? shippingService,
   }) =>
       apiClient.patch('/admin/orders/$id/status', body: {
         'status': status,
         'payment_status': ?paymentStatus,
+        if (trackingNumber != null && trackingNumber.isNotEmpty)
+          'tracking_number': trackingNumber,
+        if (shippingCourier != null && shippingCourier.isNotEmpty)
+          'shipping_courier': shippingCourier,
+        if (shippingService != null && shippingService.isNotEmpty)
+          'shipping_service': shippingService,
       });
 
   Future<Map<String, dynamic>> activityLogs({int page = 1}) =>

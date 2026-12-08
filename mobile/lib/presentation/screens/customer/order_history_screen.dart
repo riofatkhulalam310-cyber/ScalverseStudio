@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../../../core/services/app_services.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/formatters.dart';
 import '../../../data/models/order_model.dart';
+import '../../widgets/payment_proof_viewer.dart';
 import 'qris_payment_screen.dart';
 
 class OrderHistoryScreen extends StatefulWidget {
@@ -181,11 +183,106 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
                                 ),
                               ),
                             ),
+                            if (order.discountAmount > 0 || order.shippingCost > 0) ...[
+                              const Divider(height: 16, color: AppColors.borderSubtle),
+                              if (order.shippingCost > 0)
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text(
+                                      'Ongkir (${order.shippingCourier ?? 'Kurir'} ${order.shippingService ?? ''})',
+                                      style: const TextStyle(color: AppColors.textSecondary, fontSize: 12.5),
+                                    ),
+                                    Text(formatRupiah(order.shippingCost), style: const TextStyle(fontSize: 12.5)),
+                                  ],
+                                ),
+                              if (order.discountAmount > 0)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Text(
+                                        'Voucher ${order.couponCode ?? ''}',
+                                        style: const TextStyle(color: AppColors.success, fontSize: 12.5),
+                                      ),
+                                      Text(
+                                        '-${formatRupiah(order.discountAmount)}',
+                                        style: const TextStyle(
+                                          color: AppColors.success,
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                            ],
+                            const SizedBox(height: 12),
+                            _buildTimeline(order),
                             if (order.shippingAddress != null) ...[
                               const Divider(height: 20, color: AppColors.borderSubtle),
                               Text(
                                 'Ship to: ${order.customerName ?? ''} — ${order.shippingAddress}, ${order.shippingCity ?? ''}',
                                 style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
+                              ),
+                            ],
+                            if (order.shippingCourier != null || order.trackingNumber != null) ...[
+                              const SizedBox(height: 10),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                decoration: BoxDecoration(
+                                  color: AppColors.surfaceElevated,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: AppColors.borderSubtle),
+                                ),
+                                child: Row(
+                                  children: [
+                                    const Icon(Icons.local_shipping_outlined, size: 17, color: Colors.lightBlueAccent),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            'Kurir: ${order.shippingCourier ?? '-'} ${order.shippingService ?? ''}',
+                                            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                                          ),
+                                          if (order.trackingNumber != null && order.trackingNumber!.isNotEmpty)
+                                            Text(
+                                              'Resi: ${order.trackingNumber}',
+                                              style: const TextStyle(fontSize: 12, color: Colors.lightBlueAccent),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                    if (order.trackingNumber != null && order.trackingNumber!.isNotEmpty)
+                                      TextButton.icon(
+                                        onPressed: () async {
+                                          await Clipboard.setData(ClipboardData(text: order.trackingNumber!));
+                                          if (!context.mounted) return;
+                                          ScaffoldMessenger.of(context).showSnackBar(
+                                            const SnackBar(content: Text('Nomor resi disalin ke clipboard.')),
+                                          );
+                                        },
+                                        icon: const Icon(Icons.copy, size: 14),
+                                        label: const Text('Salin Resi', style: TextStyle(fontSize: 11.5)),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                            if (order.paymentProofImage != null && order.paymentProofImage!.isNotEmpty) ...[
+                              const SizedBox(height: 10),
+                              OutlinedButton.icon(
+                                onPressed: () => showPaymentProofDialog(
+                                  context,
+                                  dataUrl: order.paymentProofImage,
+                                  title: 'Bukti Pembayaran #${order.orderNumber}',
+                                  reference: order.paymentReference,
+                                ),
+                                icon: const Icon(Icons.image_outlined, size: 16),
+                                label: const Text('Lihat Bukti Transfer Saya'),
                               ),
                             ],
                             if (canPayQris) ...[
@@ -220,6 +317,75 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
           );
         },
       ),
+    );
+  }
+
+  Widget _buildTimeline(OrderModel order) {
+    if (order.status == 'cancelled') {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: Colors.redAccent.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: const Row(
+          children: [
+            Icon(Icons.cancel_outlined, size: 15, color: Colors.redAccent),
+            SizedBox(width: 6),
+            Text('Pesanan Dibatalkan', style: TextStyle(color: Colors.redAccent, fontSize: 12, fontWeight: FontWeight.w700)),
+          ],
+        ),
+      );
+    }
+    final step = switch (order.status) {
+      'completed' => 3,
+      'shipped' => 2,
+      'processing' || 'paid' => 1,
+      _ => order.paymentStatus == 'paid' ? 1 : 0,
+    };
+    const labels = ['Order', 'Lunas', 'Dikirim', 'Selesai'];
+    return Row(
+      children: List.generate(labels.length, (i) {
+        final active = i <= step;
+        return Expanded(
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Container(
+                      height: 2,
+                      color: i == 0 ? Colors.transparent : (active ? AppColors.success : AppColors.borderSubtle),
+                    ),
+                  ),
+                  Icon(
+                    active ? Icons.check_circle : Icons.radio_button_unchecked,
+                    size: 15,
+                    color: active ? AppColors.success : AppColors.textSecondary,
+                  ),
+                  Expanded(
+                    child: Container(
+                      height: 2,
+                      color: i == labels.length - 1
+                          ? Colors.transparent
+                          : (i < step ? AppColors.success : AppColors.borderSubtle),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                labels[i],
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: active ? FontWeight.w700 : FontWeight.normal,
+                  color: active ? AppColors.textPrimary : AppColors.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        );
+      }),
     );
   }
 }

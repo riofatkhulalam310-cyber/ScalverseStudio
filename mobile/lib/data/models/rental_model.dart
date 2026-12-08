@@ -110,6 +110,7 @@ class RentalBookingModel {
   final String paymentMethod;
   final String paymentStatus;
   final String? paymentReference;
+  final String? paymentProofImage;
   final String status;
   final String customerName;
   final String customerPhone;
@@ -135,6 +136,7 @@ class RentalBookingModel {
     this.paymentMethod = 'qris',
     this.paymentStatus = 'pending',
     this.paymentReference,
+    this.paymentProofImage,
     required this.status,
     required this.customerName,
     required this.customerPhone,
@@ -164,6 +166,7 @@ class RentalBookingModel {
       paymentMethod: json['payment_method'] as String? ?? 'qris',
       paymentStatus: json['payment_status'] as String? ?? 'pending',
       paymentReference: json['payment_reference'] as String?,
+      paymentProofImage: json['payment_proof_image'] as String?,
       status: json['status'] as String? ?? 'pending',
       customerName: json['customer_name'] as String? ?? '',
       customerPhone: json['customer_phone'] as String? ?? '',

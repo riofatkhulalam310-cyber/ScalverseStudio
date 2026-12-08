@@ -140,6 +140,7 @@ CREATE TABLE IF NOT EXISTS rental_bookings (
   payment_status TEXT NOT NULL DEFAULT 'pending',
   payment_reference TEXT,
   payment_confirmed_at TEXT,
+  payment_proof_image TEXT,
   status TEXT NOT NULL DEFAULT 'pending',
   customer_name TEXT NOT NULL,
   customer_phone TEXT NOT NULL,
@@ -201,13 +202,20 @@ CREATE TABLE IF NOT EXISTS orders (
   shipping_city TEXT,
   shipping_province TEXT,
   shipping_postal_code TEXT,
+  shipping_courier TEXT,
+  shipping_service TEXT,
+  tracking_number TEXT,
+  shipped_at TEXT,
   payment_method TEXT NOT NULL DEFAULT 'bank_transfer',
   subtotal REAL NOT NULL DEFAULT 0,
+  coupon_code TEXT,
+  discount_amount REAL NOT NULL DEFAULT 0,
   shipping_cost REAL NOT NULL DEFAULT 0,
   total_amount REAL NOT NULL,
   payment_status TEXT NOT NULL DEFAULT 'pending',
   payment_reference TEXT,
   payment_confirmed_at TEXT,
+  payment_proof_image TEXT,
   status TEXT NOT NULL DEFAULT 'pending',
   notes TEXT,
   created_at TEXT DEFAULT (datetime('now')),
@@ -251,4 +259,48 @@ CREATE TABLE IF NOT EXISTS admin_activity_logs (
   new_values TEXT,
   ip_address TEXT,
   created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS coupons (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  code TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  discount_type TEXT NOT NULL DEFAULT 'percent',
+  discount_value REAL NOT NULL,
+  min_order_amount REAL NOT NULL DEFAULT 0,
+  max_discount_amount REAL,
+  usage_limit INTEGER,
+  used_count INTEGER NOT NULL DEFAULT 0,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  expires_at TEXT,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS product_reviews (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  product_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  reviewer_name TEXT NOT NULL,
+  rating INTEGER NOT NULL,
+  comment TEXT,
+  is_verified_purchase INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now')),
+  FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS app_notifications (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  type TEXT NOT NULL,
+  title TEXT NOT NULL,
+  message TEXT NOT NULL,
+  reference_type TEXT,
+  reference_id INTEGER,
+  is_read INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now')),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );

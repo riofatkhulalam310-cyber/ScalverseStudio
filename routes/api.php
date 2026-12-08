@@ -13,11 +13,14 @@ use App\Http\Controllers\Api\V1\Auth\AuthController;
 use App\Http\Controllers\Api\V1\Auth\PasswordResetController;
 use App\Http\Controllers\Api\V1\Customer\CartController;
 use App\Http\Controllers\Api\V1\Customer\CatalogController;
+use App\Http\Controllers\Api\V1\Customer\NotificationController;
 use App\Http\Controllers\Api\V1\Customer\OrderController;
 use App\Http\Controllers\Api\V1\Customer\PackageCatalogController;
 use App\Http\Controllers\Api\V1\Customer\PaymentController;
 use App\Http\Controllers\Api\V1\Customer\RentalBookingController;
 use App\Http\Controllers\Api\V1\Customer\RentalCatalogController;
+use App\Http\Controllers\Api\V1\Customer\ReviewController;
+use App\Http\Controllers\Api\V1\Customer\ShippingAndCouponController;
 use App\Http\Controllers\Api\V1\Customer\WishlistController;
 use App\Http\Controllers\Api\V1\HealthController;
 use Illuminate\Support\Facades\Route;
@@ -48,6 +51,9 @@ Route::prefix('v1')->group(function () {
     });
 
     Route::get('/payment/qris', [PaymentController::class, 'qrisConfig']);
+    Route::get('/shipping/rates', [ShippingAndCouponController::class, 'shippingRates']);
+    Route::get('/coupons', [ShippingAndCouponController::class, 'coupons']);
+    Route::get('/catalog/products/{slug}/reviews', [ReviewController::class, 'index']);
 
     // Authentication
     Route::prefix('auth')->group(function () {
@@ -86,6 +92,13 @@ Route::prefix('v1')->group(function () {
 
         Route::get('/wishlist', [WishlistController::class, 'index']);
         Route::post('/wishlist/toggle', [WishlistController::class, 'toggle']);
+
+        Route::post('/coupons/validate', [ShippingAndCouponController::class, 'validateCoupon']);
+        Route::post('/products/{product}/reviews', [ReviewController::class, 'store']);
+
+        Route::get('/notifications', [NotificationController::class, 'index']);
+        Route::patch('/notifications/{notification}/read', [NotificationController::class, 'markRead']);
+        Route::post('/notifications/read-all', [NotificationController::class, 'markAllRead']);
     });
 
     // Multi-Admin Management & Monitoring

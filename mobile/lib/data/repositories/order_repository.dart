@@ -6,6 +6,38 @@ class OrderRepository {
 
   OrderRepository({required this.apiClient});
 
+  Future<List<ShippingRateOption>> getShippingRates({String? province}) async {
+    final q = (province != null && province.trim().isNotEmpty)
+        ? '?province=${Uri.encodeQueryComponent(province.trim())}'
+        : '';
+    final response = await apiClient.get('/shipping/rates$q');
+    final data = response['data'] as List<dynamic>? ?? [];
+    return data
+        .whereType<Map<String, dynamic>>()
+        .map(ShippingRateOption.fromJson)
+        .toList();
+  }
+
+  Future<List<CouponPreview>> getCoupons() async {
+    final response = await apiClient.get('/coupons');
+    final data = response['data'] as List<dynamic>? ?? [];
+    return data
+        .whereType<Map<String, dynamic>>()
+        .map(CouponPreview.fromJson)
+        .toList();
+  }
+
+  Future<CouponPreview> validateCoupon({
+    required String code,
+    required double subtotal,
+  }) async {
+    final response = await apiClient.post('/coupons/validate', body: {
+      'code': code.trim(),
+      'subtotal': subtotal,
+    });
+    return CouponPreview.fromJson(response['data'] as Map<String, dynamic>);
+  }
+
   Future<OrderModel> checkout({
     required String customerName,
     required String customerEmail,
@@ -15,6 +47,9 @@ class OrderRepository {
     required String shippingProvince,
     required String shippingPostalCode,
     required String paymentMethod,
+    String? shippingCourier,
+    String? shippingService,
+    String? couponCode,
     String? notes,
   }) async {
     final response = await apiClient.post('/checkout', body: {
@@ -26,6 +61,11 @@ class OrderRepository {
       'shipping_province': shippingProvince,
       'shipping_postal_code': shippingPostalCode,
       'payment_method': paymentMethod,
+      if (shippingCourier != null && shippingCourier.isNotEmpty)
+        'shipping_courier': shippingCourier,
+      if (shippingService != null && shippingService.isNotEmpty)
+        'shipping_service': shippingService,
+      if (couponCode != null && couponCode.isNotEmpty) 'coupon_code': couponCode,
       if (notes != null && notes.isNotEmpty) 'notes': notes,
     });
     return OrderModel.fromJson(response['data'] as Map<String, dynamic>);
@@ -44,9 +84,14 @@ class OrderRepository {
     return OrderModel.fromJson(response['data'] as Map<String, dynamic>);
   }
 
-  Future<OrderModel> confirmOrderPayment(int orderId, {String? reference}) async {
+  Future<OrderModel> confirmOrderPayment(
+    int orderId, {
+    String? reference,
+    String? proofImage,
+  }) async {
     final response = await apiClient.post('/orders/$orderId/confirm-payment', body: {
       if (reference != null && reference.isNotEmpty) 'payment_reference': reference,
+      if (proofImage != null && proofImage.isNotEmpty) 'payment_proof_image': proofImage,
     });
     return OrderModel.fromJson(response['data'] as Map<String, dynamic>);
   }

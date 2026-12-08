@@ -7,9 +7,11 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/formatters.dart';
 import '../../../core/utils/responsive.dart';
 import '../../../data/repositories/admin_repository.dart';
+import '../../widgets/payment_proof_viewer.dart';
 import '../../widgets/scaleverse_wordmark.dart';
 import '../auth/login_screen.dart';
 import '../customer/home_screen.dart';
+import '../customer/notifications_screen.dart';
 import 'admin_order_management_screen.dart';
 import 'admin_package_management_screen.dart';
 import 'admin_product_management_screen.dart';
@@ -373,6 +375,47 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             onPressed: _refresh,
             tooltip: 'Refresh',
           ),
+          if (widget.services != null)
+            ValueListenableBuilder<int>(
+              valueListenable: widget.services!.unreadNotifications,
+              builder: (context, unread, _) => Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.notifications_none_outlined),
+                    tooltip: 'Notifikasi',
+                    onPressed: () async {
+                      await Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => NotificationsScreen(
+                            services: widget.services!,
+                            onNavigateOrders: () => _selectSection(7),
+                            onNavigateRentals: () => _selectSection(6),
+                          ),
+                        ),
+                      );
+                      widget.services!.refreshNotifications();
+                    },
+                  ),
+                  if (unread > 0)
+                    Positioned(
+                      right: 6,
+                      top: 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: AppColors.primaryAccent,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          unread > 99 ? '99+' : '$unread',
+                          style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
           if (widget.services != null)
             IconButton(
               icon: const Icon(Icons.logout, color: AppColors.primaryAccent),
@@ -782,6 +825,22 @@ class _Overview extends StatelessWidget {
                               spacing: 8,
                               runSpacing: 8,
                               children: [
+                                if (o['payment_proof_image'] != null &&
+                                    '${o['payment_proof_image']}'.isNotEmpty)
+                                  OutlinedButton.icon(
+                                    onPressed: () => showPaymentProofDialog(
+                                      context,
+                                      dataUrl: o['payment_proof_image'] as String?,
+                                      title: 'Bukti QRIS ${o['order_number']}',
+                                      reference: ref,
+                                    ),
+                                    icon: const Icon(Icons.image_outlined, size: 16),
+                                    label: const Text('Lihat Bukti'),
+                                    style: OutlinedButton.styleFrom(
+                                      minimumSize: const Size(0, 36),
+                                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                    ),
+                                  ),
                                 ElevatedButton.icon(
                                   onPressed: isMutating ? null : () => onOrderDecision(o, accept: true),
                                   icon: const Icon(Icons.check_circle_outline, size: 16),
@@ -861,6 +920,22 @@ class _Overview extends StatelessWidget {
                               spacing: 8,
                               runSpacing: 8,
                               children: [
+                                if (b['payment_proof_image'] != null &&
+                                    '${b['payment_proof_image']}'.isNotEmpty)
+                                  OutlinedButton.icon(
+                                    onPressed: () => showPaymentProofDialog(
+                                      context,
+                                      dataUrl: b['payment_proof_image'] as String?,
+                                      title: 'Bukti QRIS ${b['booking_number']}',
+                                      reference: ref,
+                                    ),
+                                    icon: const Icon(Icons.image_outlined, size: 16),
+                                    label: const Text('Lihat Bukti'),
+                                    style: OutlinedButton.styleFrom(
+                                      minimumSize: const Size(0, 36),
+                                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                    ),
+                                  ),
                                 ElevatedButton.icon(
                                   onPressed: isMutating ? null : () => onRentalDecision(b, accept: true),
                                   icon: const Icon(Icons.check_circle_outline, size: 16),

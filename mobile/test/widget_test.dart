@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:scaleverse_studio/core/network/api_client.dart';
 import 'package:scaleverse_studio/core/services/app_services.dart';
 import 'package:scaleverse_studio/core/theme/app_theme.dart';
+import 'package:scaleverse_studio/data/models/order_model.dart';
 import 'package:scaleverse_studio/data/models/product_model.dart';
 import 'package:scaleverse_studio/data/repositories/admin_repository.dart';
 import 'package:scaleverse_studio/presentation/screens/admin/admin_order_management_screen.dart';
@@ -41,6 +42,10 @@ class _StubAdminRepository extends AdminRepository {
             'payment_method': 'qris',
             'payment_status': 'awaiting_verification',
             'payment_reference': 'GOPAY-998811',
+            'payment_proof_image':
+                'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+            'shipping_courier': 'JNE',
+            'shipping_service': 'REG',
             'status': 'pending',
             'total_amount': 850000,
             'item_count': 1,
@@ -177,7 +182,37 @@ void main() {
       expect(find.text('Pembayaran QRIS'), findsOneWidget);
       expect(find.text('Rp 850.000'), findsOneWidget);
       expect(find.textContaining('NSF TOURNAMENT, GAMING'), findsOneWidget);
+      expect(find.text('Unggah Foto Bukti Transfer'), findsOneWidget);
     }
+  });
+
+  test('OrderModel.fromJson parses shipping, coupon, tracking, and payment proof fields', () {
+    final order = OrderModel.fromJson({
+      'id': 99,
+      'order_number': 'SVS-20261208-TEST',
+      'shipping_courier': 'JNE',
+      'shipping_service': 'REG',
+      'tracking_number': 'JNE12345678',
+      'coupon_code': 'SCALEVERSENEW',
+      'discount_amount': 50000,
+      'payment_method': 'qris',
+      'payment_status': 'awaiting_verification',
+      'payment_proof_image': 'data:image/jpeg;base64,abc123',
+      'status': 'shipped',
+      'subtotal': 500000,
+      'shipping_cost': 18000,
+      'total_amount': 468000,
+      'items': [],
+    });
+
+    expect(order.shippingCourier, 'JNE');
+    expect(order.shippingService, 'REG');
+    expect(order.trackingNumber, 'JNE12345678');
+    expect(order.couponCode, 'SCALEVERSENEW');
+    expect(order.discountAmount, 50000);
+    expect(order.paymentProofImage, 'data:image/jpeg;base64,abc123');
+    expect(order.shippingCost, 18000);
+    expect(order.totalAmount, 468000);
   });
 
   test('AdminRepository.extractItems handles both direct list and Laravel paginator envelope', () {
@@ -224,6 +259,8 @@ void main() {
       expect(find.textContaining('SVS-20261129-QRIS42'), findsOneWidget);
       expect(find.textContaining('Ryu Collector'), findsOneWidget);
       expect(find.textContaining('GOPAY-998811'), findsOneWidget);
+      expect(find.text('Export CSV'), findsOneWidget);
+      expect(find.text('Lihat Bukti Transfer'), findsOneWidget);
       expect(find.text('Terima / Accept'), findsOneWidget);
       expect(find.text('Tolak'), findsOneWidget);
     }

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import '../../core/services/app_services.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/models/product_model.dart';
+import '../screens/auth/login_screen.dart';
+import '../screens/customer/notifications_screen.dart';
 import 'scaleverse_wordmark.dart';
 
 enum NavSection { home, shop, categories, rentals, packages, about, contact }
@@ -228,10 +230,38 @@ class _ScaleverseNavbarState extends State<ScaleverseNavbar> {
                   ),
                 ),
                 if (!isCompactPhone)
-                  IconButton(
-                    icon: const Icon(Icons.notifications_none_outlined, color: AppColors.textPrimary),
-                    onPressed: widget.onOpenOrders,
-                    tooltip: 'Order History',
+                  ValueListenableBuilder<int>(
+                    valueListenable: widget.services.unreadNotifications,
+                    builder: (context, unread, _) => Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        IconButton(
+                          icon: const Icon(Icons.notifications_none_outlined, color: AppColors.textPrimary),
+                          onPressed: _openNotifications,
+                          tooltip: 'Notifikasi',
+                        ),
+                        if (unread > 0)
+                          Positioned(
+                            right: 6,
+                            top: 5,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                              decoration: BoxDecoration(
+                                color: AppColors.primaryAccent,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                unread > 99 ? '99+' : '$unread',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
                 ValueListenableBuilder(
                   valueListenable: widget.services.currentUser,
@@ -241,6 +271,9 @@ class _ScaleverseNavbarState extends State<ScaleverseNavbar> {
                       offset: const Offset(0, 44),
                       onSelected: (value) async {
                         switch (value) {
+                          case 'notifications':
+                            _openNotifications();
+                            break;
                           case 'orders':
                             widget.onOpenOrders();
                             break;
@@ -281,6 +314,7 @@ class _ScaleverseNavbarState extends State<ScaleverseNavbar> {
                             ),
                           ),
                           const PopupMenuDivider(),
+                          const PopupMenuItem(value: 'notifications', child: Text('Notifikasi')),
                           const PopupMenuItem(value: 'orders', child: Text('Order History')),
                           const PopupMenuItem(value: 'rentals', child: Text('My Rental Bookings')),
                           if (user.isAdmin)
@@ -332,6 +366,27 @@ class _ScaleverseNavbarState extends State<ScaleverseNavbar> {
         ),
       ),
     );
+  }
+
+  Future<void> _openNotifications() async {
+    if (!widget.services.isLoggedIn) {
+      await Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+          builder: (_) => LoginScreen(services: widget.services, popOnSuccess: true),
+        ),
+      );
+      if (!mounted || !widget.services.isLoggedIn) return;
+    }
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => NotificationsScreen(
+          services: widget.services,
+          onNavigateOrders: widget.onOpenOrders,
+          onNavigateRentals: widget.onOpenMyRentals,
+        ),
+      ),
+    );
+    widget.services.refreshNotifications();
   }
 }
 

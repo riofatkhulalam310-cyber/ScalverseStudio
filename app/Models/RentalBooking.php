@@ -34,6 +34,7 @@ class RentalBooking extends Model
         'payment_status',
         'payment_reference',
         'payment_confirmed_at',
+        'payment_proof_image',
         'status',
         'customer_name',
         'customer_phone',

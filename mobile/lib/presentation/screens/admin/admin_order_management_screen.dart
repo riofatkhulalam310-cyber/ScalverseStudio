@@ -1,9 +1,12 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/formatters.dart';
+import '../../../core/utils/web_file_helper.dart';
 import '../../../data/repositories/admin_repository.dart';
+import '../../widgets/payment_proof_viewer.dart';
 
 class AdminOrderManagementScreen extends StatefulWidget {
   final AdminRepository repository;
@@ -200,6 +203,9 @@ class _AdminOrderManagementScreenState extends State<AdminOrderManagementScreen>
     int orderId, {
     required String status,
     String? paymentStatus,
+    String? trackingNumber,
+    String? shippingCourier,
+    String? shippingService,
     required String successMessage,
   }) async {
     setState(() => _isUpdating = true);
@@ -208,6 +214,9 @@ class _AdminOrderManagementScreenState extends State<AdminOrderManagementScreen>
         orderId,
         status: status,
         paymentStatus: paymentStatus,
+        trackingNumber: trackingNumber,
+        shippingCourier: shippingCourier,
+        shippingService: shippingService,
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -232,6 +241,8 @@ class _AdminOrderManagementScreenState extends State<AdminOrderManagementScreen>
   Future<void> _editStatus(Map<String, dynamic> order) async {
     String status = order['status'] as String? ?? 'pending';
     String paymentStatus = order['payment_status'] as String? ?? 'pending';
+    final courierCtrl = TextEditingController(text: order['shipping_courier'] as String? ?? '');
+    final trackingCtrl = TextEditingController(text: order['tracking_number'] as String? ?? '');
 
     final ok = await showDialog<bool>(
       context: context,
@@ -272,6 +283,16 @@ class _AdminOrderManagementScreenState extends State<AdminOrderManagementScreen>
                   if (v != null) setDialogState(() => paymentStatus = v);
                 },
               ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: courierCtrl,
+                decoration: const InputDecoration(labelText: 'Kurir Pengiriman (opsional)'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: trackingCtrl,
+                decoration: const InputDecoration(labelText: 'Nomor Resi Pengiriman (opsional)'),
+              ),
             ],
           ),
           actions: [
@@ -291,9 +312,109 @@ class _AdminOrderManagementScreenState extends State<AdminOrderManagementScreen>
         order['id'] as int,
         status: status,
         paymentStatus: paymentStatus,
+        shippingCourier: courierCtrl.text.trim(),
+        trackingNumber: trackingCtrl.text.trim(),
         successMessage: 'Status pesanan ${order['order_number']} diperbarui.',
       );
     }
+  }
+
+  Future<void> _inputResiAndShip(Map<String, dynamic> order) async {
+    final courierCtrl = TextEditingController(text: order['shipping_courier'] as String? ?? 'JNE');
+    final trackingCtrl = TextEditingController(text: order['tracking_number'] as String? ?? '');
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        title: Text('Input Resi & Kirim ${order['order_number']}'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: courierCtrl,
+              decoration: const InputDecoration(labelText: 'Kurir', hintText: 'JNE / J&T / SiCepat'),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: trackingCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Nomor Resi',
+                hintText: 'Contoh: JNE8829100231',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Batal')),
+          ElevatedButton.icon(
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.local_shipping_outlined, size: 16),
+            label: const Text('Kirim Pesanan'),
+            style: ElevatedButton.styleFrom(minimumSize: const Size(140, 40)),
+          ),
+        ],
+      ),
+    );
+
+    if (ok == true) {
+      await _applyStatusUpdate(
+        order['id'] as int,
+        status: 'shipped',
+        paymentStatus: order['payment_status'] as String?,
+        shippingCourier: courierCtrl.text.trim(),
+        trackingNumber: trackingCtrl.text.trim(),
+        successMessage: 'Pesanan ${order['order_number']} ditandai SHIPPED.',
+      );
+    }
+  }
+
+  String _csvEscape(Object? val) {
+    final s = '${val ?? ''}'.replaceAll('"', '""');
+    return '"$s"';
+  }
+
+  Future<void> _exportCsv() async {
+    final buf = StringBuffer();
+    buf.writeln(
+      'Order Number,Tanggal,Customer,Email,Phone,Kurir,Layanan,No Resi,Voucher,Diskon,Ongkir,Total,Payment Status,Order Status',
+    );
+    for (final o in _orders) {
+      buf.writeln([
+        _csvEscape(o['order_number']),
+        _csvEscape(o['created_at']),
+        _csvEscape(o['customer_name']),
+        _csvEscape(o['customer_email']),
+        _csvEscape(o['customer_phone']),
+        _csvEscape(o['shipping_courier']),
+        _csvEscape(o['shipping_service']),
+        _csvEscape(o['tracking_number']),
+        _csvEscape(o['coupon_code']),
+        _csvEscape(o['discount_amount']),
+        _csvEscape(o['shipping_cost']),
+        _csvEscape(o['total_amount']),
+        _csvEscape(o['payment_status']),
+        _csvEscape(o['status']),
+      ].join(','));
+    }
+    final ymd = formatYmd(DateTime.now()).replaceAll('-', '');
+    final csv = buf.toString();
+    final downloaded = WebFileHelper.downloadTextFile(
+      filename: 'scaleverse-orders-$ymd.csv',
+      content: csv,
+    );
+    if (!downloaded) {
+      await Clipboard.setData(ClipboardData(text: csv));
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          downloaded
+              ? 'Laporan CSV (${_orders.length} order) berhasil diunduh.'
+              : 'CSV disalin ke clipboard.',
+        ),
+      ),
+    );
   }
 
   Color _paymentColor(String paymentStatus) {
@@ -330,6 +451,12 @@ class _AdminOrderManagementScreenState extends State<AdminOrderManagementScreen>
       appBar: AppBar(
         title: const Text('Order Management'),
         actions: [
+          if (_orders.isNotEmpty)
+            TextButton.icon(
+              onPressed: _isLoading ? null : _exportCsv,
+              icon: const Icon(Icons.download_outlined, size: 17),
+              label: const Text('Export CSV'),
+            ),
           IconButton(
             icon: const Icon(Icons.refresh),
             tooltip: 'Refresh Orders',
@@ -543,6 +670,35 @@ class _AdminOrderManagementScreenState extends State<AdminOrderManagementScreen>
                     ),
                   ),
                 ],
+                if (o['payment_proof_image'] != null && '${o['payment_proof_image']}'.isNotEmpty)
+                  OutlinedButton.icon(
+                    onPressed: () => showPaymentProofDialog(
+                      context,
+                      dataUrl: o['payment_proof_image'] as String?,
+                      title: 'Bukti Transfer ${o['order_number']}',
+                      reference: paymentRef,
+                    ),
+                    icon: const Icon(Icons.image_outlined, size: 16),
+                    label: const Text('Lihat Bukti Transfer'),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 38),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    ),
+                  ),
+                if (status == 'paid' || status == 'processing' || status == 'shipped')
+                  OutlinedButton.icon(
+                    onPressed: _isUpdating ? null : () => _inputResiAndShip(o),
+                    icon: const Icon(Icons.local_shipping_outlined, size: 16, color: Colors.lightBlueAccent),
+                    label: Text(
+                      o['tracking_number'] != null && '${o['tracking_number']}'.isNotEmpty
+                          ? 'Update Resi'
+                          : 'Input Resi & Kirim',
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 38),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    ),
+                  ),
                 OutlinedButton.icon(
                   onPressed: _isUpdating ? null : () => _editStatus(o),
                   icon: const Icon(Icons.edit_outlined, size: 16),
@@ -585,6 +741,23 @@ class _AdminOrderManagementScreenState extends State<AdminOrderManagementScreen>
                             child: Text(
                               'Kirim ke: ${o['shipping_address']}, ${o['shipping_city'] ?? ''}, ${o['shipping_province'] ?? ''} ${o['shipping_postal_code'] ?? ''}',
                               style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
+                            ),
+                          ),
+                        if (o['shipping_courier'] != null || o['tracking_number'] != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Text(
+                              'Kurir: ${o['shipping_courier'] ?? '-'} ${o['shipping_service'] ?? ''}'
+                              '${o['tracking_number'] != null ? ' • Resi: ${o['tracking_number']}' : ''}',
+                              style: const TextStyle(color: Colors.lightBlueAccent, fontSize: 12, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        if (o['coupon_code'] != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text(
+                              'Voucher: ${o['coupon_code']} (-${formatRupiah(((o['discount_amount'] as num?) ?? 0).toDouble())})',
+                              style: const TextStyle(color: AppColors.success, fontSize: 12),
                             ),
                           ),
                         if (o['notes'] != null && '${o['notes']}'.trim().isNotEmpty)

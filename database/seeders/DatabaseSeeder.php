@@ -16,6 +16,7 @@ class DatabaseSeeder extends Seeder
             ProductSeeder::class,
             PackageSeeder::class,
             RentalSeeder::class,
+            EnhancementSeeder::class,
         ]);
     }
 }

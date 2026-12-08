@@ -67,3 +67,15 @@ INSERT OR IGNORE INTO rental_items (id, category_id, name, slug, sku, series, sc
   (2, 4, 'RX-78-2 Chogokin Metal Structure Display Unit', 'rental-rx78-chogokin-display', 'RNT-RX78-CHOGOKIN', 'Mobile Suit Gundam', '1/60', 'Precision metal mecha collectible with powered hangar bay lighting for product shoots, exhibitions, and collector previews.', '/images/scaleverse/rental_miniature.jpg', 220000, 750000, 2, 1, 1),
   (3, 5, 'Shibuya Cyberpunk Alley 1/12 Photo Diorama', 'rental-shibuya-cyberpunk-diorama', 'RNT-DIO-CYBER', 'ScaleVerse Photo Studio', '1/12', 'Modular 1/12 photo diorama with dual-zone RGB neon signage, wet asphalt textures, and removable walls for action figure shoots.', '/images/scaleverse/diorama_package.jpg', 110000, 250000, 3, 1, 1),
   (4, 1, 'Son Goku Ultra Instinct 1/6 Diorama Resin', 'rental-goku-ui-1-6-resin', 'RNT-GOKU-1-6', 'Dragon Ball Super', '1/6', 'Heavyweight resin display statue with illuminated Tournament of Power rock base for event booths and content creators.', '/images/scaleverse/figure_goku.jpg', 150000, 400000, 2, 0, 1);
+
+INSERT OR IGNORE INTO coupons (id, code, title, discount_type, discount_value, min_order_amount, max_discount_amount, usage_limit, used_count, is_active) VALUES
+  (1, 'SCALEVERSENEW', 'Diskon 10% Kolektor Baru (Maks. Rp 150.000)', 'percent', 10, 300000, 150000, 500, 0, 1),
+  (2, 'DIORAMA50', 'Potongan Rp 50.000 Min. Belanja Rp 500.000', 'fixed', 50000, 500000, NULL, 300, 0, 1),
+  (3, 'COLLECTOR100', 'Potongan Rp 100.000 Min. Belanja Rp 1.000.000', 'fixed', 100000, 1000000, NULL, 200, 0, 1);
+
+INSERT OR IGNORE INTO product_reviews (id, product_id, user_id, reviewer_name, rating, comment, is_verified_purchase) VALUES
+  (1, 1, 4, 'Raka Pratama', 5, 'Cat jubah Akatsuki rapi banget, detail gagak & batu pilarnya tajam. Packing double box super aman!', 1),
+  (2, 1, 4, 'Nadia Putri', 5, 'Skala 1/7 proporsinya mantap buat pajangan studio foto.', 1),
+  (3, 2, 4, 'Dimas Ardi', 5, 'Efek Rasenshuriken tembus cahayanya keren pas kena lampu lemari display.', 1),
+  (4, 3, 4, 'Kenji Wijaya', 5, 'Pose Gear 5 ikonik, finishing matte-nya halus tanpa cacat.', 1),
+  (5, 4, 4, 'Fajar Nugroho', 4, 'Aura ring base-nya kokoh, pengiriman cepat sampai tujuan.', 1);

@@ -25,13 +25,20 @@ class Order extends Model
         'shipping_city',
         'shipping_province',
         'shipping_postal_code',
+        'shipping_courier',
+        'shipping_service',
+        'tracking_number',
+        'shipped_at',
         'payment_method',
         'subtotal',
+        'coupon_code',
+        'discount_amount',
         'shipping_cost',
         'total_amount',
         'payment_status',
         'payment_reference',
         'payment_confirmed_at',
+        'payment_proof_image',
         'status',
         'notes',
     ];
@@ -40,9 +47,11 @@ class Order extends Model
     {
         return [
             'subtotal' => 'decimal:2',
+            'discount_amount' => 'decimal:2',
             'shipping_cost' => 'decimal:2',
             'total_amount' => 'decimal:2',
             'payment_confirmed_at' => 'datetime',
+            'shipped_at' => 'datetime',
         ];
     }
 
